@@ -1,4 +1,4 @@
-"""GPT models that can be deployed on 10k accounts, and the quota math behind them.
+"""GPT models that can be deployed on 10k and 1k accounts, and the quota math behind them.
 
 Azure catalog rows and usage meters are parsed here so deploy planning can be
 tested without calling Azure. Capacity units follow the catalog rateLimits:
@@ -20,13 +20,22 @@ GPT_MODEL_NAMES: tuple[str, ...] = (
     "gpt-6-astra",
     "gpt-6-sol",
     "gpt-6-luna",
+    "gpt-6.1-sol",
 )
-# Higher TPM first. GlobalStandard is 1000 units on these subscriptions;
-# DataZoneStandard is 333. The planner still picks whichever SKU yields more TPM.
+GPT_61_SOL = "gpt-6.1-sol"
+# Pay-as-you-go pools only. One capacity unit is 1000 TPM and 1 RPM.
+# The planner deploys the whole remaining quota of whichever pool yields more TPM.
+# On a full 10k subscription that is GlobalStandard at 10,000 units (10,000,000 TPM).
+# On a 1k subscription it is GlobalStandard at 250 units (250,000 TPM).
 PREFERRED_SKUS: tuple[str, ...] = ("GlobalStandard", "DataZoneStandard")
 
 GPT_CHANNEL_PREFIX = "gpt-astra-proxy"
 GPT_CHANNEL_TAG = "gpt-astra"
+# Dedicated pool for gpt-6.1-sol. Dots are left out so the name matches the
+# gpt-astra-proxy numbering style. Group stays gpt-stack so routing and the
+# stop limit sit with the rest of the GPT channels.
+GPT_61_CHANNEL_PREFIX = "gpt-61-sol-proxy"
+GPT_61_CHANNEL_TAG = "gpt-61-sol"
 GPT_CHANNEL_GROUP = "gpt-stack"
 # Selectable O1 group. Ratio 1 matches the default multiplier.
 GPT_GROUP_PATCHES: dict[str, dict] = {
@@ -52,17 +61,22 @@ GPT_PARAM_OVERRIDE = json.dumps(
     },
     separators=(",", ":"),
 )
-# Global Standard short context, same p/c/cr/cc formula already used for gpt-6-luna.
-# $2 input, $10 output, $0.20 cached input, $2.50 cache write, per 1M tokens.
+# Global Standard short context.
+# gpt-6-sol: $2 input, $10 output, $0.20 cached input, $2.50 cache write, per 1M tokens.
+# gpt-6.1-sol: $2 input, $10 output, $0.10 cached input, $2.50 cache write, per 1M tokens.
 GPT_SOL_BILLING_EXPR = 'tier("base", p * 2 + c * 10 + cr * 0.2 + cc * 2.5)'
+GPT_61_SOL_BILLING_EXPR = 'tier("base", p * 2 + c * 10 + cr * 0.1 + cc * 2.5)'
 GPT_PRICE_PATCHES: dict[str, dict] = {
-    "ModelRatio": {"gpt-6-sol": 1},
-    "CompletionRatio": {"gpt-6-sol": 5},
-    "CacheRatio": {"gpt-6-sol": 0.1},
-    "CreateCacheRatio": {"gpt-6-sol": 1.25},
-    "CompletionRatioMeta": {"gpt-6-sol": {"ratio": 5, "locked": False}},
-    "billing_setting.billing_expr": {"gpt-6-sol": GPT_SOL_BILLING_EXPR},
-    "billing_setting.billing_mode": {"gpt-6-sol": "tiered_expr"},
+    "ModelRatio": {"gpt-6-sol": 1, GPT_61_SOL: 1},
+    "CompletionRatio": {"gpt-6-sol": 5, GPT_61_SOL: 5},
+    "CacheRatio": {"gpt-6-sol": 0.1, GPT_61_SOL: 0.05},
+    "CreateCacheRatio": {"gpt-6-sol": 1.25, GPT_61_SOL: 1.25},
+    "CompletionRatioMeta": {
+        "gpt-6-sol": {"ratio": 5, "locked": False},
+        GPT_61_SOL: {"ratio": 5, "locked": False},
+    },
+    "billing_setting.billing_expr": {"gpt-6-sol": GPT_SOL_BILLING_EXPR, GPT_61_SOL: GPT_61_SOL_BILLING_EXPR},
+    "billing_setting.billing_mode": {"gpt-6-sol": "tiered_expr", GPT_61_SOL: "tiered_expr"},
 }
 
 GPT_CHANNEL_RE = re.compile(rf"^{re.escape(GPT_CHANNEL_PREFIX)}(\d+)$", re.I)
@@ -270,13 +284,22 @@ def index_existing_deployments(deployments: list[dict]) -> dict[str, dict]:
     return found
 
 
-def next_gpt_channel_name(channels: list[dict]) -> str:
+def channel_name_re(prefix: str) -> re.Pattern[str]:
+    return re.compile(rf"^{re.escape(prefix)}(\d+)$", re.I)
+
+
+def next_channel_name(channels: list[dict], prefix: str) -> str:
+    pattern = channel_name_re(prefix)
     highest = -1
     for channel in channels:
-        match = GPT_CHANNEL_RE.match(str(channel.get("name") or "").strip())
+        match = pattern.match(str(channel.get("name") or "").strip())
         if match:
             highest = max(highest, int(match.group(1)))
-    return f"{GPT_CHANNEL_PREFIX}{highest + 1}"
+    return f"{prefix}{highest + 1}"
+
+
+def next_gpt_channel_name(channels: list[dict]) -> str:
+    return next_channel_name(channels, GPT_CHANNEL_PREFIX)
 
 
 def merge_price_maps(current: dict, patch: dict) -> dict:

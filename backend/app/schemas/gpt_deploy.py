@@ -12,7 +12,10 @@ class GptAccountRow(BaseModel):
     new_api_name: str = ""
     new_api_status: int | None = None
     blocked: bool = False
+    grant_tier: str = ""
+    kimi_live: bool = False
     gpt_deployed: bool = False
+    gpt_61_deployed: bool = False
     spend_usd: float | None = None
     grant_usd: float | None = None
     stop_at_usd: float | None = None

@@ -1,10 +1,11 @@
-"""Deploy the GPT stack onto an existing 10k Foundry account.
+"""Deploy GPT models onto an existing 10k or 1k Foundry account.
 
 Models are created on the account's current Azure resource at the highest
-TPM/RPM the subscription quota allows. A matching O1 channel is created or
-updated in the gpt-astra pool and pointed at that same resource, so NewAPI
-spend rolls into the account that already owns the Kimi channel. The stop
-limit disables every channel on that resource together.
+TPM/RPM the subscription quota allows. The classic stack is appended to the
+gpt-astra pool. gpt-6.1-sol is appended to its own gpt-61-sol-proxy channel.
+Both point at the same Azure resource, so NewAPI spend rolls into the account
+that already owns the Kimi channel. The stop limit disables every channel on
+that resource together.
 """
 
 from __future__ import annotations
@@ -29,14 +30,16 @@ from app.providers.azure.arm_client import AzureArmClient
 from app.providers.azure.token_provider import AzureTokenProvider
 from app.providers.base import ProviderCredentials
 from app.runtime import AZURE_SYNC_CONCURRENCY
-from app.services.account_group_service import is_10k_account
+from app.services.account_group_service import is_10k_account, is_1k_account
 from app.services.alert_service import credits_exhausted, credit_grant_usd, get_alert_config, new_api_spend, stop_at_usd
 from app.services.deploy_defaults import get_deploy_defaults
 from app.services.gpt_catalog import (
+    GPT_61_CHANNEL_PREFIX,
+    GPT_61_CHANNEL_TAG,
+    GPT_61_SOL,
     GPT_AZURE_API_VERSION,
     GPT_CHANNEL_GROUP,
     GPT_CHANNEL_PREFIX,
-    GPT_CHANNEL_RE,
     GPT_CHANNEL_TAG,
     GPT_CHANNEL_TYPE,
     GPT_GROUP_PATCHES,
@@ -47,17 +50,18 @@ from app.services.gpt_catalog import (
     GPT_PRICE_PATCHES,
     GPT_STACK_ID,
     GPT_USAGES_API_VERSION,
+    channel_name_re,
     deployment_name,
     index_existing_deployments,
     merge_model_list,
     merge_price_maps,
-    next_gpt_channel_name,
+    next_channel_name,
     plan_model,
     rates_from_deployment,
     resolve_requested_models,
     select_catalog_model,
 )
-from app.services.kimi_newapi import openai_base_url
+from app.services.kimi_newapi import is_kimi_channel_name, openai_base_url
 from app.services.new_api_service import (
     Gateway,
     NewApiAuthError,
@@ -66,6 +70,7 @@ from app.services.new_api_service import (
     _headers,
     _host_key,
     fetch_channels,
+    _channel_status,
     gateways,
     is_newapi_auth_failure,
     set_channel_status,
@@ -106,11 +111,40 @@ def _arm_client() -> AzureArmClient:
     return _arm
 
 
+def is_gpt_tier_account(account: ProviderAccount) -> bool:
+    return is_10k_account(account) or is_1k_account(account)
+
+
+def grant_tier(account: ProviderAccount) -> str:
+    if is_10k_account(account):
+        return "10k"
+    if is_1k_account(account):
+        return "1k"
+    return ""
+
+
+def kimi_k3_live(account: ProviderAccount) -> bool:
+    """Enabled Kimi K3 channel. These accounts are listed and deployed first."""
+    return (
+        not bool(account.blocked)
+        and account.new_api_status == 1
+        and is_kimi_channel_name(account.new_api_name)
+    )
+
+
+def account_sort_key(row: dict[str, Any]) -> tuple:
+    return (
+        not bool(row.get("kimi_live")),
+        row.get("grant_tier") != "10k",
+        (row.get("name") or "").lower(),
+    )
+
+
 def eligibility_error(account: ProviderAccount) -> str | None:
     if account.blocked:
         return "This account is blocked."
-    if not is_10k_account(account):
-        return "GPT deploy is only available on 10k accounts."
+    if not is_gpt_tier_account(account):
+        return "GPT deploy is available on 10k and 1k accounts."
     return None
 
 
@@ -139,17 +173,82 @@ def job_snapshot() -> dict[str, Any]:
     }
 
 
+def _is_family_channel(channel: dict, prefix: str, tag: str) -> bool:
+    channel_tag = str(channel.get("tag") or "").strip().lower()
+    name = str(channel.get("name") or "").lower()
+    return channel_tag == tag or name.startswith(prefix)
+
+
 def _is_gpt_pool_channel(channel: dict) -> bool:
-    tag = str(channel.get("tag") or "").strip().lower()
-    name = str(channel.get("name") or "")
-    return tag == GPT_CHANNEL_TAG or name.lower().startswith(GPT_CHANNEL_PREFIX)
+    return _is_family_channel(channel, GPT_CHANNEL_PREFIX, GPT_CHANNEL_TAG) or _is_family_channel(
+        channel, GPT_61_CHANNEL_PREFIX, GPT_61_CHANNEL_TAG
+    )
 
 
-def gpt_channels_by_host(channels: list[dict]) -> dict[str, str]:
-    """Azure resource name → gpt-astra channel name."""
+def hosts_serving_model(channels: list[dict], prefix: str, tag: str, model_name: str) -> set[str]:
+    """Azure resources whose channel for this family actually lists `model_name`."""
+    found: set[str] = set()
+    for channel in channels:
+        if not _is_family_channel(channel, prefix, tag):
+            continue
+        listed = {part.strip() for part in str(channel.get("models") or "").split(",") if part.strip()}
+        if model_name not in listed:
+            continue
+        host = _host_key(channel.get("base_url"))
+        if host:
+            found.add(host)
+    return found
+
+
+def models_for_tier(account: ProviderAccount, wanted: list[str]) -> tuple[list[str], list[str]]:
+    """1k and 10k accounts both deploy the models that were requested."""
+    del account
+    return list(wanted), []
+
+
+def deployment_needs_raise(current: dict | None, plan: dict | None) -> bool:
+    """True when this model is already deployed and Azure now allows more TPM.
+
+    A lower quota than the live deployment is left alone. Models that are not
+    deployed are not created here.
+    """
+    if not current or not plan or not plan.get("available"):
+        return False
+    if str(current.get("state") or "Succeeded").lower() in {"failed", "canceled"}:
+        return False
+    try:
+        current_cap = int(current.get("capacity") or 0)
+        target = int(plan.get("capacity") or 0)
+        target_tpm = int(plan.get("tpm") or 0)
+    except (TypeError, ValueError):
+        return False
+    if target < 1 or current_cap < 0 or target_tpm < 1:
+        return False
+    if str(current.get("sku") or "") == str(plan.get("sku") or ""):
+        return target > current_cap
+    unit = target_tpm // target
+    if unit < 1:
+        unit = 1000
+    return target_tpm > current_cap * unit
+
+
+def deployed_models_to_raise(existing: dict[str, dict], plans: list[dict]) -> list[dict]:
+    """Plans for models that already exist and can take a higher capacity."""
+    by_name = {str(plan.get("name") or ""): plan for plan in plans}
+    chosen: list[dict] = []
+    for name in GPT_MODEL_NAMES:
+        current = existing.get(name)
+        plan = by_name.get(name)
+        if current is not None and plan is not None and deployment_needs_raise(current, plan):
+            chosen.append(plan)
+    return chosen
+
+
+def family_channels_by_host(channels: list[dict], prefix: str, tag: str) -> dict[str, str]:
+    """Azure resource name → channel name for one GPT family."""
     found: dict[str, str] = {}
     for channel in channels:
-        if not _is_gpt_pool_channel(channel):
+        if not _is_family_channel(channel, prefix, tag):
             continue
         host = _host_key(channel.get("base_url"))
         name = str(channel.get("name") or "").strip()
@@ -158,12 +257,22 @@ def gpt_channels_by_host(channels: list[dict]) -> dict[str, str]:
     return found
 
 
+def gpt_channels_by_host(channels: list[dict]) -> dict[str, str]:
+    """Azure resource name → gpt-astra channel name."""
+    return family_channels_by_host(channels, GPT_CHANNEL_PREFIX, GPT_CHANNEL_TAG)
+
+
 def gpt_deployed_hosts(channels: list[dict]) -> set[str]:
     """Azure resource names that already have a gpt-astra channel."""
     return set(gpt_channels_by_host(channels))
 
 
-def _account_row(account: ProviderAccount, buffer: float, deployed_hosts: set[str] | None = None) -> dict[str, Any]:
+def _account_row(
+    account: ProviderAccount,
+    buffer: float,
+    deployed_hosts: set[str] | None = None,
+    sol_hosts: set[str] | None = None,
+) -> dict[str, Any]:
     host = (account.resource_name or "").strip().lower()
     return {
         "id": account.id,
@@ -174,28 +283,50 @@ def _account_row(account: ProviderAccount, buffer: float, deployed_hosts: set[st
         "new_api_name": account.new_api_name or "",
         "new_api_status": account.new_api_status,
         "blocked": bool(account.blocked),
+        "grant_tier": grant_tier(account),
+        "kimi_live": kimi_k3_live(account),
         "gpt_deployed": bool(host and host in (deployed_hosts or set())),
+        "gpt_61_deployed": bool(host and host in (sol_hosts or set())),
         "spend_usd": new_api_spend(account),
         "grant_usd": credit_grant_usd(account),
         "stop_at_usd": stop_at_usd(account, buffer),
     }
 
 
-async def _deployed_hosts() -> set[str]:
+async def _gpt_channels() -> list[dict]:
     try:
-        return gpt_deployed_hosts(await fetch_channels(_o1_gateway()))
+        return await fetch_channels(_o1_gateway())
     except (NewApiError, NewApiAuthError):
-        logger.warning("Could not read gpt-astra channels for the account list", exc_info=True)
-        return set()
+        logger.warning("Could not read GPT channels for the account list", exc_info=True)
+        return []
+
+
+async def deployed_gpt_channel_names() -> tuple[dict[str, str], dict[str, str]]:
+    """Resource name → channel name for the classic stack and for gpt-6.1-sol."""
+    channels = await _gpt_channels()
+    return gpt_channels_by_host(channels), family_channels_by_host(
+        channels, GPT_61_CHANNEL_PREFIX, GPT_61_CHANNEL_TAG
+    )
+
+
+async def _deployed_hosts() -> tuple[set[str], set[str]]:
+    channels = await _gpt_channels()
+    if not channels:
+        return set(), set()
+    return gpt_deployed_hosts(channels), hosts_serving_model(
+        channels, GPT_61_CHANNEL_PREFIX, GPT_61_CHANNEL_TAG, GPT_61_SOL
+    )
 
 
 async def list_gpt_accounts(session: AsyncSession) -> list[dict[str, Any]]:
     config = await get_alert_config(session)
     buffer = float(config["overspend_buffer_usd"])
-    deployed_hosts = await _deployed_hosts()
+    deployed_hosts, sol_hosts = await _deployed_hosts()
     rows = (await session.execute(select(ProviderAccount))).scalars().all()
-    accounts = [_account_row(row, buffer, deployed_hosts) for row in rows if is_10k_account(row)]
-    accounts.sort(key=lambda row: (row["name"] or "").lower())
+    accounts = [
+        _account_row(row, buffer, deployed_hosts, sol_hosts) for row in rows if is_gpt_tier_account(row)
+    ]
+    accounts.sort(key=account_sort_key)
     return accounts
 
 
@@ -336,7 +467,7 @@ async def start_gpt_deploy(account_ids: list[int], stack: bool, models: list[str
     ids = _unique_ids(account_ids)
     if not ids:
         raise GptDeployError("Select at least one account.")
-    ready: list[tuple[int, str]] = []
+    ranked: list[tuple[int, str, bool]] = []
     skipped: list[str] = []
     async with SessionLocal() as session:
         for account_id in ids:
@@ -348,10 +479,12 @@ async def start_gpt_deploy(account_ids: list[int], stack: bool, models: list[str
             if error:
                 skipped.append(f"{account.name}: {error}")
                 continue
-            ready.append((account.id, account.name))
-    if not ready:
+            ranked.append((account.id, account.name, kimi_k3_live(account)))
+    if not ranked:
         detail = "; ".join(skipped[:8]) or "No eligible accounts."
         raise GptDeployError(detail)
+    ranked.sort(key=lambda item: (not item[2], item[1].lower()))
+    ready = [(account_id, name) for account_id, name, _live in ranked]
     action = GPT_STACK_ID if stack or wanted == list(GPT_MODEL_NAMES) else ", ".join(wanted)
     workers = bulk_workers(len(ready))
     label = ready[0][1] if len(ready) == 1 else f"{len(ready)} accounts"
@@ -465,6 +598,16 @@ async def _deploy(session: AsyncSession, account: ProviderAccount, wanted: list[
         f"Starting {action} on {account.name} ({_location(account)}). "
         "Capacity is the max TPM/RPM Azure still has for each model.",
     )
+    wanted, skipped = models_for_tier(account, wanted)
+    if skipped:
+        await _write_log(
+            session,
+            account,
+            action,
+            f"Skipped {', '.join(skipped)}.",
+        )
+    if not wanted:
+        raise GptDeployError("Choose at least one model, or deploy the GPT stack.")
     try:
         catalog, usages, deployments = await _catalog_and_usage(account)
     except AzureApiError as exc:
@@ -500,7 +643,7 @@ async def _deploy(session: AsyncSession, account: ProviderAccount, wanted: list[
                 session,
                 account,
                 name,
-                f"{name} is already at max {plan['sku']} capacity {plan['capacity']} "
+                f"{name} is already at the max quota pool {plan['sku']} capacity {plan['capacity']} "
                 f"({plan['tpm']:,} TPM · {plan['rpm']:,} RPM).",
             )
             continue
@@ -511,15 +654,15 @@ async def _deploy(session: AsyncSession, account: ProviderAccount, wanted: list[
             continue
         capacity, tpm, rpm = rates_from_deployment(shown, int(plan["capacity"] or 0))
         state = str((shown.get("properties") or {}).get("provisioningState") or "")
-        if state.lower() == "failed":
-            await _write_log(session, account, name, f"{name} provisioning failed.", level="error")
+        if state.lower() in {"failed", "canceled"}:
+            await _write_log(session, account, name, f"{name} provisioning {state or 'failed'}.", level="error")
             continue
         deployed.append(name)
         await _write_log(
             session,
             account,
             name,
-            f"Deployed {name} {plan.get('version') or ''} on {plan['sku']} "
+            f"Deployed {name} {plan.get('version') or ''} on max quota pool {plan['sku']} "
             f"capacity {capacity} · {tpm:,} TPM · {rpm:,} RPM ({state or 'submitted'}).",
         )
         # This deployment now consumes its quota. Later models use their own meters.
@@ -533,13 +676,103 @@ async def _deploy(session: AsyncSession, account: ProviderAccount, wanted: list[
     if not deployed:
         raise GptDeployError("No models were deployed. See the log for each model.")
 
-    await _ensure_newapi_channel(session, account, deployed, action)
+    classic = [name for name in deployed if name != GPT_61_SOL]
+    sol = [name for name in deployed if name == GPT_61_SOL]
+    linked = True
+    if classic:
+        linked = await _ensure_newapi_channel(session, account, classic, action) and linked
+    if sol:
+        linked = (
+            await _ensure_newapi_channel(
+                session,
+                account,
+                sol,
+                action,
+                prefix=GPT_61_CHANNEL_PREFIX,
+                tag=GPT_61_CHANNEL_TAG,
+            )
+            and linked
+        )
+    if not linked:
+        raise GptDeployError("Azure deploy finished, but NewAPI was not updated. See the log.")
     await _write_log(
         session,
         account,
         action,
         f"Finished {action} on {account.name}. Models: {', '.join(deployed)}.",
     )
+
+
+def _rate_units(plan: dict[str, Any]) -> tuple[int, int]:
+    capacity = int(plan.get("capacity") or 0)
+    if capacity < 1:
+        return 1000, 1
+    tpm_unit = int(plan.get("tpm") or 0) // capacity
+    rpm_unit = int(plan.get("rpm") or 0) // capacity
+    return tpm_unit if tpm_unit > 0 else 1000, rpm_unit if rpm_unit > 0 else 1
+
+
+async def raise_deployed_gpt(account: ProviderAccount) -> dict[str, Any]:
+    """Raise GPT models that are already on this account up to the current quota.
+
+    Missing models stay missing. A deployment that is already above the meter
+    is not scaled down.
+    """
+    try:
+        catalog, usages, deployments = await _catalog_and_usage(account)
+    except AzureApiError as exc:
+        return {"lookup_error": str(exc)[:400], "raised": [], "failed": []}
+    existing = index_existing_deployments(deployments)
+    plans = [
+        plan_model(select_catalog_model(catalog, name), usages, existing.get(name))
+        for name in GPT_MODEL_NAMES
+        if name in existing
+    ]
+    secret = ""
+    try:
+        secret = _credentials(account).client_secret
+    except Exception:
+        secret = ""
+    raised: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for plan in deployed_models_to_raise(existing, plans):
+        name = str(plan["name"])
+        current = existing[name]
+        before_cap = int(current.get("capacity") or 0)
+        tpm_unit, rpm_unit = _rate_units(plan)
+        before = {
+            "name": name,
+            "before_capacity": before_cap,
+            "before_tpm": before_cap * tpm_unit,
+            "before_rpm": before_cap * rpm_unit,
+        }
+        try:
+            shown = await _put_model(account, plan)
+        except Exception as exc:  # noqa: BLE001
+            failed.append(
+                {
+                    **before,
+                    "tpm": plan.get("tpm"),
+                    "rpm": plan.get("rpm"),
+                    "error": _scrub(str(exc), secret)[:500],
+                }
+            )
+            continue
+        capacity, tpm, rpm = rates_from_deployment(shown, int(plan["capacity"] or 0))
+        state = str((shown.get("properties") or {}).get("provisioningState") or "")
+        if state.lower() in {"failed", "canceled"}:
+            failed.append({**before, "tpm": tpm, "rpm": rpm, "error": f"{name} provisioning {state or 'failed'}."})
+            continue
+        if capacity <= before_cap and tpm <= int(before["before_tpm"]):
+            continue
+        raised.append({**before, "capacity": capacity, "tpm": tpm, "rpm": rpm})
+        existing[name] = {
+            **current,
+            "sku": plan["sku"],
+            "capacity": capacity,
+            "state": state or "Succeeded",
+        }
+    return {"raised": raised, "failed": failed}
 
 
 async def _put_model(account: ProviderAccount, plan: dict[str, Any]) -> dict:
@@ -549,7 +782,7 @@ async def _put_model(account: ProviderAccount, plan: dict[str, Any]) -> dict:
         "sku": {"name": plan["sku"], "capacity": int(plan["capacity"])},
         "properties": {
             "model": {
-                "format": "OpenAI",
+                "format": plan.get("format") or "OpenAI",
                 "name": name,
                 "version": plan.get("version") or "",
             }
@@ -557,8 +790,17 @@ async def _put_model(account: ProviderAccount, plan: dict[str, Any]) -> dict:
     }
     credentials = _credentials(account)
     arm = _arm_client()
-    shown = await arm.put(credentials, path, body, params={"api-version": GPT_DEPLOY_API_VERSION})
-    return await _wait_deployment(credentials, path, shown)
+    shown: dict | None = None
+    for attempt in range(4):
+        try:
+            shown = await arm.put(credentials, path, body, params={"api-version": GPT_DEPLOY_API_VERSION})
+            break
+        except AzureApiError as exc:
+            busy = "(409)" in str(exc) or "another operation is being performed" in str(exc).lower()
+            if not busy or attempt == 3:
+                raise
+            await asyncio.sleep(5 * (attempt + 1))
+    return await _wait_deployment(credentials, path, shown or {})
 
 
 async def _wait_deployment(credentials: ProviderCredentials, path: str, shown: dict) -> dict:
@@ -588,17 +830,36 @@ def _o1_gateway() -> Gateway:
     raise NewApiError("O1 NewAPI is not configured (NEW_API_SYSTEM_TOKEN).")
 
 
-def match_gpt_channel(channels: list[dict], host: str | None) -> dict | None:
+def match_named_channel(
+    channels: list[dict],
+    host: str | None,
+    prefix: str,
+    tag: str,
+    model_names: list[str] | None = None,
+) -> dict | None:
+    """Prefer the family channel that already lists one of the models being deployed."""
     if not host:
         return None
+    pattern = channel_name_re(prefix)
+    wanted = {name for name in (model_names or []) if name}
+    first: dict | None = None
     for channel in channels:
         if _host_key(channel.get("base_url")) != host:
             continue
-        tag = (channel.get("tag") or "").strip().lower()
+        channel_tag = (channel.get("tag") or "").strip().lower()
         name = str(channel.get("name") or "")
-        if tag == GPT_CHANNEL_TAG or GPT_CHANNEL_RE.match(name) or name.lower().startswith("gpt-astra"):
+        if not (channel_tag == tag or pattern.match(name) or name.lower().startswith(prefix)):
+            continue
+        listed = {part.strip() for part in str(channel.get("models") or "").split(",") if part.strip()}
+        if wanted and wanted.intersection(listed):
             return channel
-    return None
+        if first is None:
+            first = channel
+    return first
+
+
+def match_gpt_channel(channels: list[dict], host: str | None) -> dict | None:
+    return match_named_channel(channels, host, GPT_CHANNEL_PREFIX, GPT_CHANNEL_TAG)
 
 
 def desired_channel_status(account: ProviderAccount, exhausted: bool) -> int:
@@ -613,7 +874,10 @@ async def _ensure_newapi_channel(
     account: ProviderAccount,
     model_names: list[str],
     action: str,
-) -> None:
+    *,
+    prefix: str = GPT_CHANNEL_PREFIX,
+    tag: str = GPT_CHANNEL_TAG,
+) -> bool:
     config = await get_alert_config(session)
     buffer = float(config["overspend_buffer_usd"])
     exhausted = credits_exhausted(account, buffer)
@@ -622,7 +886,7 @@ async def _ensure_newapi_channel(
         gateway = _o1_gateway()
     except NewApiError as exc:
         await _write_log(session, account, "newapi", str(exc), level="error")
-        return
+        return False
 
     host = (account.resource_name or "").strip().lower()
     base_url = openai_base_url(account.endpoint, account.resource_name)
@@ -632,10 +896,10 @@ async def _ensure_newapi_channel(
             session,
             account,
             "newapi",
-            "Azure deploy succeeded, but there is no stored Foundry key so the gpt-astra channel was not added.",
+            f"Azure deploy succeeded, but there is no stored Foundry key so the {prefix} channel was not added.",
             level="error",
         )
-        return
+        return False
 
     defaults = await get_deploy_defaults(session)
     async with _gateway_lock:
@@ -644,14 +908,16 @@ async def _ensure_newapi_channel(
         except (NewApiError, NewApiAuthError) as exc:
             await _write_log(session, account, "newapi", str(exc)[:400], level="error")
         channels = await fetch_channels(gateway)
-        existing = match_gpt_channel(channels, host)
+        existing = match_named_channel(channels, host, prefix, tag, model_names)
         models = merge_model_list((existing or {}).get("models"), model_names)
         try:
             if existing is None:
                 name = await _create_gpt_channel(
                     gateway,
                     channels,
-                    name_hint=next_gpt_channel_name(channels),
+                    name_hint=next_channel_name(channels, prefix),
+                    prefix=prefix,
+                    tag=tag,
                     api_key=api_key,
                     base_url=base_url,
                     models=models,
@@ -669,9 +935,9 @@ async def _ensure_newapi_channel(
                     session,
                     account,
                     "newapi",
-                    _spend_message(account, name, models, status, created=True),
+                    _spend_message(account, name, models, status, created=True, tag=tag),
                 )
-                return
+                return True
             changed = await _update_gpt_channel(
                 gateway,
                 existing,
@@ -681,10 +947,13 @@ async def _ensure_newapi_channel(
                 status=status,
                 priority=defaults["priority"],
                 weight=defaults["weight"],
+                tag=tag,
             )
             name = str(existing.get("name") or "")
             if changed:
-                await _write_log(session, account, "newapi", _spend_message(account, name, models, status, created=False))
+                await _write_log(
+                    session, account, "newapi", _spend_message(account, name, models, status, created=False, tag=tag)
+                )
             else:
                 await _write_log(
                     session,
@@ -692,16 +961,25 @@ async def _ensure_newapi_channel(
                     "newapi",
                     f"{name} already lists {models} and spend stays on {account.name}.",
                 )
+            return True
         except (NewApiError, NewApiAuthError) as exc:
             await _write_log(session, account, "newapi", str(exc)[:400], level="error")
+            return False
 
 
-def _spend_message(account: ProviderAccount, channel_name: str, models: str, status: int, created: bool) -> str:
+def _spend_message(
+    account: ProviderAccount,
+    channel_name: str,
+    models: str,
+    status: int,
+    created: bool,
+    tag: str = GPT_CHANNEL_TAG,
+) -> str:
     verb = "Created" if created else "Updated"
     gate = "enabled" if status == 1 else "left disabled"
     same = account.new_api_name or account.name
     return (
-        f"{verb} O1 channel {channel_name} (tag {GPT_CHANNEL_TAG}, group {GPT_CHANNEL_GROUP}) "
+        f"{verb} O1 channel {channel_name} (tag {tag}, group {GPT_CHANNEL_GROUP}) "
         f"with {models}. It uses the same Azure resource as {same}, so its NewAPI spend is added "
         f"under {account.name}. When that combined spend hits the stop limit, Kimi and GPT channels "
         f"on this resource are disabled together. Channel is {gate}."
@@ -719,6 +997,7 @@ def _channel_fields(
     remark: str,
     api_key: str | None = None,
     channel_id: int | None = None,
+    tag: str = GPT_CHANNEL_TAG,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "type": GPT_CHANNEL_TYPE,
@@ -727,7 +1006,7 @@ def _channel_fields(
         "other": GPT_AZURE_API_VERSION,
         "models": models,
         "group": GPT_CHANNEL_GROUP,
-        "tag": GPT_CHANNEL_TAG,
+        "tag": tag,
         "model_mapping": "",
         "priority": priority,
         "weight": weight,
@@ -761,15 +1040,18 @@ async def _create_gpt_channel(
     weight: int,
     status: int,
     remark: str,
+    prefix: str = GPT_CHANNEL_PREFIX,
+    tag: str = GPT_CHANNEL_TAG,
 ) -> str:
     name = name_hint
-    last_error = "Could not allocate a gpt-astra channel name."
+    pattern = channel_name_re(prefix)
+    last_error = f"Could not allocate a {prefix} channel name."
     for _ in range(8):
         taken = any(str(channel.get("name") or "") == name for channel in channels)
         if taken:
-            match = GPT_CHANNEL_RE.match(name)
+            match = pattern.match(name)
             number = int(match.group(1)) + 1 if match else 0
-            name = f"gpt-astra-proxy{number}"
+            name = f"{prefix}{number}"
             continue
         body = {
             "mode": "single",
@@ -782,6 +1064,7 @@ async def _create_gpt_channel(
                 status=status,
                 remark=remark,
                 api_key=api_key,
+                tag=tag,
             ),
         }
         try:
@@ -792,7 +1075,7 @@ async def _create_gpt_channel(
             lowered = last_error.lower()
             if any(token in lowered for token in ("exist", "duplicate", "unique", "已存在", "重复", "名称")):
                 channels = await fetch_channels(gateway)
-                name = next_gpt_channel_name(channels)
+                name = next_channel_name(channels, prefix)
                 continue
             raise
     raise NewApiError(last_error)
@@ -808,15 +1091,17 @@ async def _update_gpt_channel(
     status: int,
     priority: int,
     weight: int,
+    tag: str = GPT_CHANNEL_TAG,
 ) -> bool:
     current_models = merge_model_list(channel.get("models"), [])
     same_models = current_models == models
     same_url = _host_key(channel.get("base_url")) == _host_key(base_url)
-    current_status = channel.get("status")
+    current_status = _channel_status(channel.get("status"))
     override_ok = "max_completion_tokens" in str(channel.get("param_override") or "")
     group_ok = str(channel.get("group") or "") == GPT_CHANNEL_GROUP
     remark_ok = not str(channel.get("remark") or "").strip()
-    if same_models and same_url and current_status == status and override_ok and group_ok and remark_ok:
+    tag_ok = str(channel.get("tag") or "").strip().lower() == tag.lower()
+    if same_models and same_url and current_status == status and override_ok and group_ok and remark_ok and tag_ok:
         return False
     body = _channel_fields(
         name=str(channel.get("name") or ""),
@@ -828,6 +1113,7 @@ async def _update_gpt_channel(
         remark="",
         api_key=api_key,
         channel_id=channel.get("id"),
+        tag=tag,
     )
     # Status is changed through the dedicated status endpoint. Including it here
     # makes O1 reject the update.
@@ -874,7 +1160,7 @@ def _channel_needs_token_fix(channel: dict) -> bool:
 
 
 async def ensure_gpt_newapi_fixes(gateway: Gateway) -> None:
-    """Fill the missing gpt-6-sol price and rewrite max_tokens on gpt-astra channels."""
+    """Fill missing GPT prices and rewrite max_tokens on GPT channels."""
     import httpx
 
     async with httpx.AsyncClient(timeout=40, proxy=gateway.proxy) as client:
@@ -931,6 +1217,7 @@ async def ensure_gpt_newapi_fixes(gateway: Gateway) -> None:
             status=int(channel.get("status") or 1),
             remark="",
             channel_id=channel.get("id"),
+            tag=str(channel.get("tag") or "").strip() or GPT_CHANNEL_TAG,
         )
         body.pop("status", None)
         body["group"] = GPT_CHANNEL_GROUP
