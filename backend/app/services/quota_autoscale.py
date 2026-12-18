@@ -9,7 +9,7 @@ from app.database import SessionLocal
 from app.models.azure_service_principal import AzureServicePrincipal
 from app.models.provider_account import ProviderAccount
 from app.repositories.account_repository import AccountRepository
-from app.runtime import AZURE_SYNC_CONCURRENCY
+from app.runtime import AZURE_SYNC_CONCURRENCY, gather_batched
 from app.schemas.kimi_deploy import KimiDeployResult
 from app.services.deploy_defaults import DEFAULT_WEIGHT
 from app.services.kimi_deploy_service import KimiDeployError, lookup_accounts_inventory, scale_accounts
@@ -146,6 +146,31 @@ def _log_email(*values: str | None) -> str | None:
         if text:
             return text
     return None
+
+
+def select_gpt_upgrade_accounts(
+    portals: list[ProviderAccount],
+    classic_hosts: set[str],
+    sol_hosts: set[str],
+) -> list[ProviderAccount]:
+    """Accounts whose Azure resource already has a GPT stack or gpt-6.1-sol channel."""
+    out: list[ProviderAccount] = []
+    seen: set[tuple[str, str]] = set()
+    deployed = {host.strip().lower() for host in classic_hosts | sol_hosts if host and host.strip()}
+    for portal in portals:
+        if portal.blocked:
+            continue
+        host = (portal.resource_name or "").strip().lower()
+        key = ((portal.subscription_id or "").strip().lower(), host)
+        # Watched Foundry accounts are raised by raise_watched_accounts, which
+        # covers 6.2, 6.3, and Kimi and stops on unusual activity.
+        if getattr(portal, "quota_watch", False):
+            continue
+        if not host or not key[0] or key in seen or host not in deployed:
+            continue
+        seen.add(key)
+        out.append(portal)
+    return out
 
 
 def select_autoscale_targets(
@@ -317,8 +342,128 @@ async def _apply_auto_quota(
     return {"checked": len(targets), "upgraded": upgraded, "failed": failed}
 
 
+def _gpt_detail(change: dict) -> str:
+    return (
+        f"{change['name']} TPM {_fmt(change.get('before_tpm'))} → {_fmt(change.get('tpm'))}"
+        f" · RPM {_fmt(change.get('before_rpm'))} → {_fmt(change.get('rpm'))}"
+    )
+
+
+def _gpt_channel_name(host: str, model: str, classic: dict[str, str], sol: dict[str, str]) -> str | None:
+    from app.services.gpt_catalog import GPT_61_SOL
+
+    if model == GPT_61_SOL:
+        return sol.get(host) or classic.get(host)
+    return classic.get(host) or sol.get(host)
+
+
+async def _write_gpt_logs(
+    session: AsyncSession,
+    pairs: list[tuple[ProviderAccount, dict]],
+    classic: dict[str, str],
+    sol: dict[str, str],
+    principals: list[AzureServicePrincipal],
+) -> tuple[int, int]:
+    from app.services.gpt_deploy_service import _write_log
+
+    by_sub = {
+        (row.subscription_id or "").strip().lower(): row
+        for row in principals
+        if (row.subscription_id or "").strip()
+    }
+    upgraded = 0
+    failed = 0
+    for account, result in pairs:
+        if result.get("lookup_error"):
+            logger.warning("Auto GPT quota lookup failed for %s: %s", account.name, result["lookup_error"])
+            continue
+        host = (account.resource_name or "").strip().lower()
+        principal = by_sub.get((account.subscription_id or "").strip().lower())
+        email = _log_email(
+            principal.account_holder if principal is not None else None,
+            account.name,
+        )
+        owner = account.owner_tag or (principal.owner_tag if principal is not None else None)
+        for change in result.get("raised") or []:
+            channel = _gpt_channel_name(host, str(change.get("name") or ""), classic, sol)
+            await add_log(
+                session,
+                kind=KIND_TPM_UPGRADE,
+                status="ok",
+                email=email,
+                owner_tag=owner,
+                account_name=account.name,
+                resource_name=account.resource_name,
+                subscription_id=account.subscription_id,
+                new_api_name=channel,
+                detail=_gpt_detail(change),
+            )
+            await _write_log(
+                session,
+                account,
+                str(change.get("name") or "gpt"),
+                f"Auto quota raised {change.get('name')} capacity {change.get('before_capacity')} → {change.get('capacity')} "
+                f"({int(change.get('tpm') or 0):,} TPM · {int(change.get('rpm') or 0):,} RPM).",
+            )
+            upgraded += 1
+        for change in result.get("failed") or []:
+            channel = _gpt_channel_name(host, str(change.get("name") or ""), classic, sol)
+            await add_log(
+                session,
+                kind=KIND_TPM_UPGRADE,
+                status="error",
+                email=email,
+                owner_tag=owner,
+                account_name=account.name,
+                resource_name=account.resource_name,
+                subscription_id=account.subscription_id,
+                new_api_name=channel,
+                detail=_gpt_detail(change),
+                error=change.get("error") or "GPT quota upgrade failed.",
+            )
+            failed += 1
+    if upgraded or failed:
+        await session.commit()
+        await prune(session)
+        await session.commit()
+    return upgraded, failed
+
+
+async def _apply_gpt_auto_quota(session: AsyncSession) -> dict[str, int]:
+    from app.services.gpt_deploy_service import deployed_gpt_channel_names, raise_deployed_gpt
+
+    classic, sol = await deployed_gpt_channel_names()
+    portals = await AccountRepository(session).list_all()
+    principals = await list_service_principals(session)
+    targets = select_gpt_upgrade_accounts(portals, set(classic), set(sol))
+    logger.info(
+        "Auto GPT quota: classic=%s sol=%s targets=%s",
+        len(classic),
+        len(sol),
+        len(targets),
+    )
+    if not targets:
+        return {"checked": 0, "upgraded": 0, "failed": 0}
+
+    async def _one(account: ProviderAccount) -> tuple[ProviderAccount, dict]:
+        try:
+            result = await raise_deployed_gpt(account)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Auto GPT quota failed for %s: %s", account.name, exc)
+            result = {"lookup_error": str(exc)[:300], "raised": [], "failed": []}
+        return account, result
+
+    pairs = await gather_batched(
+        [_one(account) for account in targets],
+        batch_size=AZURE_SYNC_CONCURRENCY,
+    )
+    upgraded, failed = await _write_gpt_logs(session, pairs, classic, sol, principals)
+    return {"checked": len(targets), "upgraded": upgraded, "failed": failed}
+
+
 async def run_auto_quota_upgrades() -> dict[str, int]:
-    empty = {"checked": 0, "upgraded": 0, "failed": 0}
+    kimi = {"checked": 0, "upgraded": 0, "failed": 0}
+    gpt = {"checked": 0, "upgraded": 0, "failed": 0}
     try:
         async with SessionLocal() as session:
             targets = select_autoscale_targets(
@@ -327,17 +472,33 @@ async def run_auto_quota_upgrades() -> dict[str, int]:
             )
             if not targets:
                 logger.info("Auto TPM upgrade: no O1-enabled K3 targets")
-                return empty
-            inventories = await lookup_accounts_inventory(
-                [item.account for item in targets],
-                session,
-                refresh=False,
-                jobs=AZURE_SYNC_CONCURRENCY,
-            )
-            return await _apply_auto_quota(session, targets, inventories)
+            else:
+                inventories = await lookup_accounts_inventory(
+                    [item.account for item in targets],
+                    session,
+                    refresh=False,
+                    jobs=AZURE_SYNC_CONCURRENCY,
+                )
+                kimi = await _apply_auto_quota(session, targets, inventories)
     except KimiDeployError as exc:
         logger.warning("Auto TPM upgrade skipped: %s", exc)
-        return empty
     except Exception:
         logger.exception("Auto TPM upgrade pass failed")
-        return empty
+    try:
+        async with SessionLocal() as session:
+            gpt = await _apply_gpt_auto_quota(session)
+    except Exception:
+        logger.exception("Auto GPT quota upgrade pass failed")
+    watched = {"checked": 0, "upgraded": 0, "failed": 0}
+    try:
+        async with SessionLocal() as session:
+            from app.services.foundry_onboard import raise_watched_accounts
+
+            watched = await raise_watched_accounts(session)
+    except Exception:
+        logger.exception("Watched Foundry quota upgrade pass failed")
+    return {
+        "checked": kimi["checked"] + gpt["checked"] + watched["checked"],
+        "upgraded": kimi["upgraded"] + gpt["upgraded"] + watched["upgraded"],
+        "failed": kimi["failed"] + gpt["failed"] + watched["failed"],
+    }

@@ -8,7 +8,9 @@ from app.services.quota_autoscale import (
     TWO_MILLION_TPM,
     UPGRADED_NEWAPI_WEIGHT,
     _apply_auto_quota,
+    _apply_gpt_auto_quota,
     _detail,
+    _gpt_detail,
     _raise_newapi_weights,
     _should_scale,
     is_kimi_k3_account,
@@ -16,7 +18,9 @@ from app.services.quota_autoscale import (
     is_newapi_enabled,
     needs_upgraded_weight,
     reached_2m_tpm,
+    run_auto_quota_upgrades,
     select_autoscale_targets,
+    select_gpt_upgrade_accounts,
 )
 
 
@@ -284,6 +288,129 @@ class AutoQuotaPass(unittest.IsolatedAsyncioTestCase):
         rename.assert_not_awaited()
         add_log.assert_not_awaited()
         self.assertEqual(result, {"checked": 1, "upgraded": 0, "failed": 0})
+
+
+def _gpt_portal(**overrides):
+    row = _portal(
+        resource_group="rg-gpt",
+        resource_name="res-a",
+        new_api_name="kimi-k3-500k-proxy-12",
+        blocked=False,
+        subscription_id="sub-1",
+    )
+    row.__dict__.update(overrides)
+    return row
+
+
+class GptQuotaUpgrade(unittest.TestCase):
+    def test_only_resources_with_a_deployed_gpt_channel(self):
+        classic = _gpt_portal()
+        sol_only = _gpt_portal(resource_name="res-sol", name="sol", subscription_id="sub-2")
+        blocked = _gpt_portal(resource_name="res-blocked", blocked=True, subscription_id="sub-3")
+        plain = _gpt_portal(resource_name="res-plain", subscription_id="sub-4")
+        duplicate = _gpt_portal(name="classic-copy")
+        picked = select_gpt_upgrade_accounts(
+            [classic, sol_only, blocked, plain, duplicate],
+            {"res-a"},
+            {"res-sol"},
+        )
+        self.assertEqual([row.resource_name for row in picked], ["res-a", "res-sol"])
+
+    def test_watched_foundry_accounts_stay_out_of_the_newapi_pass(self):
+        watched = _gpt_portal(resource_name="res-watch", subscription_id="sub-9", quota_watch=True)
+        picked = select_gpt_upgrade_accounts([watched], {"res-watch"}, set())
+        self.assertEqual(picked, [])
+
+    def test_detail_names_the_model(self):
+        self.assertEqual(
+            _gpt_detail({"name": "gpt-6-sol", "before_tpm": 250_000, "tpm": 10_000_000, "before_rpm": 250, "rpm": 10_000}),
+            "gpt-6-sol TPM 250k → 10000k · RPM 250 → 10k",
+        )
+
+
+class GptQuotaUpgradeAsync(unittest.IsolatedAsyncioTestCase):
+    async def test_deployed_stack_raise_is_logged(self):
+        account = _gpt_portal(owner_tag="Shubham")
+        raised = {
+            "raised": [
+                {
+                    "name": "gpt-6-sol",
+                    "before_capacity": 250,
+                    "before_tpm": 250_000,
+                    "before_rpm": 250,
+                    "capacity": 10000,
+                    "tpm": 10_000_000,
+                    "rpm": 10_000,
+                }
+            ],
+            "failed": [],
+        }
+        session = AsyncMock()
+        session.commit = AsyncMock()
+        with (
+            patch(
+                "app.services.gpt_deploy_service.deployed_gpt_channel_names",
+                new=AsyncMock(return_value=({"res-a": "gpt-astra-proxy2"}, {})),
+            ),
+            patch("app.services.quota_autoscale.AccountRepository") as repo_cls,
+            patch("app.services.quota_autoscale.list_service_principals", new=AsyncMock(return_value=[_sp()])),
+            patch("app.services.gpt_deploy_service.raise_deployed_gpt", new=AsyncMock(return_value=raised)) as raise_gpt,
+            patch("app.services.quota_autoscale.add_log", new=AsyncMock()) as add_log,
+            patch("app.services.quota_autoscale.prune", new=AsyncMock()),
+            patch("app.services.gpt_deploy_service._write_log", new=AsyncMock()),
+        ):
+            repo_cls.return_value.list_all = AsyncMock(return_value=[account])
+            result = await _apply_gpt_auto_quota(session)
+        raise_gpt.assert_awaited_once()
+        self.assertEqual(result, {"checked": 1, "upgraded": 1, "failed": 0})
+        self.assertEqual(add_log.await_args.kwargs["status"], "ok")
+        self.assertEqual(add_log.await_args.kwargs["new_api_name"], "gpt-astra-proxy2")
+        self.assertEqual(add_log.await_args.kwargs["detail"], "gpt-6-sol TPM 250k → 10000k · RPM 250 → 10k")
+
+    async def test_lookup_failure_does_not_notify(self):
+        account = _gpt_portal()
+        session = AsyncMock()
+        session.commit = AsyncMock()
+        with (
+            patch(
+                "app.services.gpt_deploy_service.deployed_gpt_channel_names",
+                new=AsyncMock(return_value=({"res-a": "gpt-astra-proxy2"}, {})),
+            ),
+            patch("app.services.quota_autoscale.AccountRepository") as repo_cls,
+            patch("app.services.quota_autoscale.list_service_principals", new=AsyncMock(return_value=[])),
+            patch(
+                "app.services.gpt_deploy_service.raise_deployed_gpt",
+                new=AsyncMock(return_value={"lookup_error": "denied", "raised": [], "failed": []}),
+            ),
+            patch("app.services.quota_autoscale.add_log", new=AsyncMock()) as add_log,
+            patch("app.services.quota_autoscale.prune", new=AsyncMock()) as prune,
+        ):
+            repo_cls.return_value.list_all = AsyncMock(return_value=[account])
+            result = await _apply_gpt_auto_quota(session)
+        add_log.assert_not_awaited()
+        prune.assert_not_awaited()
+        self.assertEqual(result, {"checked": 1, "upgraded": 0, "failed": 0})
+
+    async def test_gpt_pass_runs_when_kimi_has_no_targets(self):
+        session = AsyncMock()
+        context = AsyncMock()
+        context.__aenter__.return_value = session
+        context.__aexit__.return_value = False
+        with (
+            patch("app.services.quota_autoscale.SessionLocal", return_value=context),
+            patch("app.services.quota_autoscale.AccountRepository") as repo_cls,
+            patch("app.services.quota_autoscale.list_service_principals", new=AsyncMock(return_value=[])),
+            patch("app.services.quota_autoscale.lookup_accounts_inventory", new=AsyncMock()) as lookup,
+            patch(
+                "app.services.quota_autoscale._apply_gpt_auto_quota",
+                new=AsyncMock(return_value={"checked": 2, "upgraded": 1, "failed": 0}),
+            ) as gpt,
+        ):
+            repo_cls.return_value.list_all = AsyncMock(return_value=[])
+            result = await run_auto_quota_upgrades()
+        lookup.assert_not_awaited()
+        gpt.assert_awaited()
+        self.assertEqual(result, {"checked": 2, "upgraded": 1, "failed": 0})
 
 
 if __name__ == "__main__":

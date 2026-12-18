@@ -328,6 +328,10 @@ class AccountService:
         ) or "").strip()
         azure_error = ""
         if not api_key:
+            from app.archive import current_archive
+
+            if current_archive():
+                raise AccountValidationError("No stored Foundry API key on this archived account.")
             api_key, azure_error = await self._fetch_and_store_foundry_key(account)
         if not api_key:
             raise AccountValidationError(
@@ -335,7 +339,7 @@ class AccountService:
             )
         return {"api_key": api_key, "endpoint": account.endpoint or "", "new_api_error": None}
 
-    async def rotate_api_key(self, account_id: int) -> dict[str, str | None]:
+    async def rotate_api_key(self, account_id: int, *, push_newapi: bool = True) -> dict[str, str | None]:
         account = await self._get_or_raise(account_id)
         from app.core.exceptions import AzureApiError
         from app.providers.azure.arm_client import AzureArmClient
@@ -357,7 +361,7 @@ class AccountService:
         if not api_key:
             raise AccountValidationError("Azure rotated the key but did not return Key1.")
         await self._store_foundry_key(account, api_key)
-        new_api_error = await self._push_newapi_key(account, api_key)
+        new_api_error = await self._push_newapi_key(account, api_key) if push_newapi else None
         return {"api_key": api_key, "endpoint": account.endpoint or "", "new_api_error": new_api_error or None}
 
     async def _fetch_and_store_foundry_key(self, account: ProviderAccount) -> tuple[str, str]:

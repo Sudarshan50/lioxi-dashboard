@@ -16,6 +16,9 @@ from app.schemas.account import (
     AccountUpdateRequest,
     DeploymentResponse,
     DiscoveredResourceResponse,
+    FoundryDeployRequest,
+    FoundryModelResponse,
+    QuotaWatchRequest,
     SyncAllResponse,
 )
 from app.services.account_service import (
@@ -52,15 +55,21 @@ async def discover_deployments(payload: AccountDiscoverDeploymentsRequest, servi
 
 
 @router.get("", response_model=list[AccountResponse])
-async def list_accounts(service: AccountService = Depends(_service)):
+async def list_accounts(service: AccountService = Depends(_service), db: AsyncSession = Depends(get_db)):
+    from app.services.foundry_store import list_for_accounts
+
     accounts = await service.list_accounts()
     cards = await cards_by_host()
+    summaries = await list_for_accounts(db, [account.id for account in accounts])
     rows: list[AccountResponse] = []
     for account in accounts:
         item = AccountResponse.model_validate(account)
         host = (account.resource_name or "").strip().lower()
         item.channel_cards = [ChannelCard.model_validate(card) for card in cards.get(host, [])]
         item.gpt_deployed = any(card.role == "gpt" for card in item.channel_cards)
+        item.foundry_models = [FoundryModelResponse.model_validate(row) for row in summaries.get(account.id, [])]
+        item.has_foundry = bool(item.foundry_models)
+        item.quota_watch = bool(account.quota_watch)
         rows.append(item)
     return rows
 
@@ -111,6 +120,56 @@ async def rotate_account_api_key(account_id: int, service: AccountService = Depe
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except AccountValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _load_account(db: AsyncSession, account_id: int):
+    account = await AccountRepository(db).get(account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return account
+
+
+@router.post("/{account_id}/foundry/deploy", response_model=list[FoundryModelResponse])
+async def deploy_foundry_model(account_id: int, payload: FoundryDeployRequest, db: AsyncSession = Depends(get_db)):
+    from app.services.foundry_onboard import FoundryOnboardError, deploy_missing
+
+    account = await _load_account(db, account_id)
+    try:
+        rows = await deploy_missing(db, account, payload.model_name.strip())
+    except FoundryOnboardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return [FoundryModelResponse.model_validate(row) for row in rows]
+
+
+@router.post("/{account_id}/foundry/retry", response_model=list[FoundryModelResponse])
+async def retry_foundry_models(account_id: int, db: AsyncSession = Depends(get_db)):
+    from app.services.foundry_onboard import FoundryOnboardError, retry_failed
+
+    account = await _load_account(db, account_id)
+    try:
+        rows = await retry_failed(db, account)
+    except FoundryOnboardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return [FoundryModelResponse.model_validate(row) for row in rows]
+
+
+@router.post("/{account_id}/quota-watch", response_model=AccountResponse)
+async def set_quota_watch(account_id: int, payload: QuotaWatchRequest, db: AsyncSession = Depends(get_db)):
+    from app.services.foundry_store import list_for_accounts
+
+    repo = AccountRepository(db)
+    account = await repo.get(account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    account.quota_watch = payload.enabled
+    await repo.save(account)
+    item = AccountResponse.model_validate(account)
+    item.foundry_models = [
+        FoundryModelResponse.model_validate(row) for row in (await list_for_accounts(db, [account.id])).get(account.id, [])
+    ]
+    item.has_foundry = bool(item.foundry_models)
+    item.quota_watch = payload.enabled
+    return item
 
 
 @router.post("/{account_id}/redeploy")

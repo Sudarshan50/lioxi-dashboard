@@ -7,6 +7,19 @@ export interface ChannelCard {
   spend_usd: number;
 }
 
+export interface FoundryModel {
+  model_name: string;
+  sku?: string | null;
+  capacity?: number | null;
+  tpm?: number | null;
+  rpm?: number | null;
+  state: string;
+  model_format?: string | null;
+  model_version?: string | null;
+  ping_ok: boolean;
+  error?: string | null;
+}
+
 export interface Account {
   id: number;
   name: string;
@@ -53,6 +66,9 @@ export interface Account {
   channel_cards?: ChannelCard[];
   has_api_key?: boolean;
   email?: string | null;
+  quota_watch?: boolean;
+  has_foundry?: boolean;
+  foundry_models?: FoundryModel[];
   created_at: string;
 }
 
@@ -686,7 +702,10 @@ export interface GptAccountRow {
   new_api_name: string;
   new_api_status: number | null;
   blocked: boolean;
+  grant_tier: "" | "1k" | "10k";
+  kimi_live: boolean;
   gpt_deployed: boolean;
+  gpt_61_deployed: boolean;
   spend_usd: number | null;
   grant_usd: number | null;
   stop_at_usd: number | null;

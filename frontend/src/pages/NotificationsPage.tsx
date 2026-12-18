@@ -5,21 +5,43 @@ import GroupBadge from "@/components/ui/GroupBadge";
 import Card from "@/components/ui/Card";
 import EmptyState from "@/components/ui/EmptyState";
 import Spinner from "@/components/ui/Spinner";
+import { useAccounts, useSetQuotaWatch } from "@/hooks/useAccounts";
 import { useNotifications } from "@/hooks/useNotifications";
 import { formatRelative } from "@/lib/format";
+import { toastError } from "@/lib/toast";
+import { Account } from "@/types";
 
 export default function NotificationsPage() {
   const feed = useNotifications();
+  const accounts = useAccounts();
   const items = feed.data?.items ?? [];
+  const watched = (accounts.data ?? []).filter((account) => account.has_foundry);
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-gray-50">Notifications</h1>
+        <h1 className="gradient-title text-2xl font-semibold tracking-tight">Notifications</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Auto TPM/RPM upgrades from Azure sync on NewAPI-enabled Deploy K3 accounts.
+          Watch a Foundry account and its TPM/RPM is raised in Azure when the subscription quota grows. Upgrade results are listed below.
         </p>
       </div>
+      <Card className="space-y-3">
+        <div>
+          <p className="text-sm font-medium text-gray-100">Quota watch</p>
+          <p className="text-xs text-gray-500">Turn this on for an account. The next sync raises any deployed model that Azure now allows more TPM or RPM for.</p>
+        </div>
+        {accounts.isLoading ? (
+          <Spinner />
+        ) : watched.length === 0 ? (
+          <p className="text-sm text-gray-500">No Foundry accounts to watch yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {watched.map((account) => (
+              <WatchRow key={account.id} account={account} />
+            ))}
+          </div>
+        )}
+      </Card>
       {feed.isLoading ? (
         <div className="flex justify-center py-16">
           <Spinner />
@@ -28,7 +50,7 @@ export default function NotificationsPage() {
         <EmptyState
           icon={<Bell size={22} className="text-gray-500" />}
           title="No upgrades logged"
-          description="When Azure sync raises TPM/RPM on an enabled K3 channel, it shows up here."
+          description="When a watched account gets more Azure TPM or RPM, the Foundry deployment is raised and logged here."
         />
       ) : (
         <div className="space-y-3">
@@ -52,6 +74,44 @@ export default function NotificationsPage() {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function WatchRow({ account }: { account: Account }) {
+  const watch = useSetQuotaWatch();
+  const enabled = Boolean(account.quota_watch);
+
+  async function toggle() {
+    try {
+      await watch.mutateAsync({ accountId: account.id, enabled: !enabled });
+    } catch (err: any) {
+      toastError(err?.response?.data?.detail ?? "Could not update quota watch.");
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="truncate text-sm font-medium text-gray-100">{account.name}</p>
+          {account.owner_tag && <Badge tone="info">{account.owner_tag}</Badge>}
+        </div>
+        <p className="truncate text-xs text-gray-500">{account.email || account.resource_name || "—"}</p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-label={`Watch ${account.name}`}
+        aria-checked={enabled}
+        disabled={watch.isPending}
+        onClick={() => void toggle()}
+        className="shrink-0 rounded-full p-0.5"
+      >
+        <span className={`relative block h-5 w-9 overflow-hidden rounded-full transition-colors ${enabled ? "bg-accent" : "bg-white/15"}`}>
+          <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${enabled ? "translate-x-4" : ""}`} />
+        </span>
+      </button>
     </div>
   );
 }

@@ -13,6 +13,7 @@ import ManualResourceFields, {
   ManualResourceValues,
   parseCreditGrant,
 } from "@/components/accounts/ManualResourceFields";
+import FoundryQuotaPanel from "@/components/accounts/FoundryQuotaPanel";
 import GroupTagField from "@/components/accounts/GroupTagField";
 import OwnerTagField from "@/components/accounts/OwnerTagField";
 import Badge from "@/components/ui/Badge";
@@ -20,6 +21,7 @@ import BlockedBadge from "@/components/ui/BlockedBadge";
 import GroupBadge from "@/components/ui/GroupBadge";
 import { JoinGroup, normalizeGroup } from "@/lib/joinGroup";
 import Button from "@/components/ui/Button";
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import Card from "@/components/ui/Card";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
@@ -53,6 +55,7 @@ export default function AccountCard({
   channel?: ChannelCard;
   lead?: boolean;
 }) {
+  const readOnly = usePortalReadOnly();
   const testAccount = useTestAccount();
   const syncAccount = useSyncAccount();
   const rotateKey = useRotateAccountApiKey();
@@ -646,9 +649,9 @@ export default function AccountCard({
               {error && <p className="break-words text-xs text-red-400">{error}</p>}
             </div>
           ) : (
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <p className="truncate font-medium text-gray-100">{account.name}</p>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <p className="max-w-full truncate font-medium text-gray-100">{account.name}</p>
                 {tier !== "other" && (
                   <Badge tone="neutral" className="shrink-0" title="Azure credit grant">
                     {tier}
@@ -659,6 +662,11 @@ export default function AccountCard({
                     {account.owner_tag}
                   </Badge>
                 )}
+                {account.has_foundry && (
+                  <Badge tone="success" className="shrink-0">
+                    Foundry
+                  </Badge>
+                )}
                 <GroupBadge group={account.group_tag} channel={account.new_api_name} />
                 {focusedChannel?.role === "gpt" && (
                   <Badge tone="info" className="shrink-0">
@@ -666,7 +674,7 @@ export default function AccountCard({
                   </Badge>
                 )}
                 {account.blocked && <BlockedBadge />}
-                {lead && (
+                {lead && !readOnly && (
                   <button type="button" onClick={startEditing} className="text-gray-600 hover:text-gray-300" aria-label="Edit account">
                     <Pencil size={12} />
                   </button>
@@ -677,10 +685,10 @@ export default function AccountCard({
                   {focusedChannel?.name || account.new_api_name}
                 </p>
               )}
-              {lead && tier === "10k" && !account.gpt_deployed && (
+              {lead && !readOnly && (tier === "10k" || tier === "1k") && (
                 <Link
                   to={`/deploy-gpt?account=${account.id}`}
-                  className="mt-0.5 inline-flex text-[11px] font-medium text-indigo-300 hover:text-indigo-100"
+                  className="mt-0.5 inline-flex text-[11px] font-medium text-teal-300 hover:text-teal-100"
                 >
                   Deploy GPT
                 </Link>
@@ -709,7 +717,7 @@ export default function AccountCard({
                         key={portal}
                         type="button"
                         onClick={() => handleGatewayToggle(!enabled, portal)}
-                        disabled={setGatewayStatus.isPending || setChannelStatus.isPending || unknown || enableBlocked}
+                        disabled={readOnly || setGatewayStatus.isPending || setChannelStatus.isPending || unknown || enableBlocked}
                         title={
                           unknown
                             ? `${portal} status unknown — wait for the next NewAPI sync`
@@ -753,6 +761,7 @@ export default function AccountCard({
                   <span className={`tabular-nums ${hasMonetaryCredits(account) ? "text-gray-200" : "text-gray-600"}`}>
                     {formatCreditBalance(account)}
                   </span>
+                  {!readOnly && (
                   <button
                     type="button"
                     onClick={handleSync}
@@ -762,6 +771,7 @@ export default function AccountCard({
                   >
                     {syncAccount.isPending ? <Spinner className="h-3 w-3" /> : <RefreshCw size={12} />}
                   </button>
+                  )}
                 </div>
               </div>
               {creditOutstanding(account) != null && (
@@ -774,7 +784,7 @@ export default function AccountCard({
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-gray-500">NewAPI spend</span>
                   <span className="text-right">
-                    <span className="tabular-nums text-violet-300">
+                    <span className="tabular-nums text-cyan-300">
                       {formatCurrency(split && focusedChannel ? focusedChannel.spend_usd : account.new_api_cost_usd, "USD")}
                     </span>
                     {split && lead && account.new_api_cost_usd != null && (
@@ -809,6 +819,8 @@ export default function AccountCard({
             {error && <p className="break-words text-xs text-red-400">{error}</p>}
             {account.last_sync_error && <p className="break-words text-xs text-red-400">{account.last_sync_error}</p>}
             {testResult && <p className="break-words text-xs text-accent">{testResult}</p>}
+            {lead && <FoundryQuotaPanel account={account} readOnly={readOnly} />}
+            {!readOnly && (
             <div className="mt-2 flex flex-wrap gap-2">
               <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={handleTest} isLoading={testAccount.isPending}>
                 <PlugZap size={14} /> Test
@@ -844,6 +856,7 @@ export default function AccountCard({
                 </Button>
               )}
             </div>
+            )}
           </>
         )}
       </Card>
@@ -923,7 +936,7 @@ function AccountApiKeyRow({
         <span className="shrink-0 text-gray-500">API key</span>
         <div className="flex min-w-0 items-center gap-1.5">
           <span
-            className="truncate font-mono text-gray-300"
+            className="min-w-0 flex-1 truncate font-mono text-gray-300"
             title={visible && apiKey ? apiKey : undefined}
           >
             {display}
@@ -969,7 +982,7 @@ function CopyValueRow({ label, value }: { label: string; value: string }) {
     <div className="flex items-center justify-between gap-2 text-xs">
       <span className="shrink-0 text-gray-500">{label}</span>
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate font-mono text-gray-300" title={value}>
+        <span className="min-w-0 flex-1 truncate font-mono text-gray-300" title={value}>
           {value}
         </span>
         <button

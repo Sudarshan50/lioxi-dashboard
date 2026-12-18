@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import apiClient from "@/lib/apiClient";
-import { Account, Deployment, DiscoveredResource, KimiDeployJob, SyncAccountResult, SyncAllResult } from "@/types";
+import { Account, Deployment, DiscoveredResource, FoundryModel, KimiDeployJob, SyncAccountResult, SyncAllResult } from "@/types";
 
 const REDEPLOY_TIMEOUT_MS = 45 * 60 * 1000;
 
@@ -119,6 +119,41 @@ export function useRotateAccountApiKey() {
       (await apiClient.post<{ api_key: string; endpoint: string; new_api_error?: string | null }>(
         `/api/accounts/${accountId}/rotate-key`
       )).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    },
+  });
+}
+
+export function useDeployFoundryModel() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ accountId, modelName }: { accountId: number; modelName: string }) =>
+      (
+        await apiClient.post<FoundryModel[]>(`/api/accounts/${accountId}/foundry/deploy`, { model_name: modelName }, { timeout: 600000 })
+      ).data,
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    },
+  });
+}
+
+export function useRetryFoundry() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (accountId: number) =>
+      (await apiClient.post<FoundryModel[]>(`/api/accounts/${accountId}/foundry/retry`, null, { timeout: 1200000 })).data,
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    },
+  });
+}
+
+export function useSetQuotaWatch() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ accountId, enabled }: { accountId: number; enabled: boolean }) =>
+      (await apiClient.post<Account>(`/api/accounts/${accountId}/quota-watch`, { enabled })).data,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["accounts"] });
     },

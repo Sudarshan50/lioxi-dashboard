@@ -1,6 +1,7 @@
 import { Cpu, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import FoundryQuotaPanel from "@/components/accounts/FoundryQuotaPanel";
 import AccountDeploymentGroup from "@/components/models/AccountDeploymentGroup";
 import AddModelModal from "@/components/models/AddModelModal";
 import EditRegisteredModelModal from "@/components/models/EditRegisteredModelModal";
@@ -189,6 +190,19 @@ export default function ModelsPage() {
         <p className="mt-1 text-sm text-gray-500">Register a model once with its price, then link it to any account's deployment</p>
       </div>
 
+      {(accounts ?? []).some((account) => account.has_foundry) && (
+        <section className="flex flex-col gap-3">
+          <h2 className="text-sm font-semibold text-gray-200">Deployed Foundry quota</h2>
+          <Card className="flex flex-col gap-2">
+            {(accounts ?? [])
+              .filter((account) => account.has_foundry)
+              .map((account) => (
+                <FoundryQuotaPanel key={account.id} account={account} readOnly showAccount />
+              ))}
+          </Card>
+        </section>
+      )}
+
       <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="text-sm font-semibold text-gray-200">Model registry</h2>
@@ -336,7 +350,7 @@ export default function ModelsPage() {
             {owner && (
               <p className="mt-3 text-xs text-gray-500">
                 Combined for {owner === UNTAGGED_OWNER ? "untagged" : owner}:{" "}
-                <span className="tabular-nums text-violet-300">{formatCurrency(ownerTotals.spend, "USD")}</span> spend ·{" "}
+                <span className="tabular-nums text-cyan-300">{formatCurrency(ownerTotals.spend, "USD")}</span> spend ·{" "}
                 <span className="tabular-nums text-amber-200">{formatCurrency(ownerTotals.payable, "USD")}</span> payable ·{" "}
                 <span className="tabular-nums text-gray-300">{ownerTotals.accounts}</span> account
                 {ownerTotals.accounts === 1 ? "" : "s"} ·{" "}
@@ -359,7 +373,7 @@ export default function ModelsPage() {
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <h3 className="text-sm font-semibold text-gray-200">{tag}</h3>
                       <p className="text-xs text-gray-500">
-                        <span className="tabular-nums text-violet-300">{formatCurrency(spend, "USD")}</span> spend ·{" "}
+                        <span className="tabular-nums text-cyan-300">{formatCurrency(spend, "USD")}</span> spend ·{" "}
                         <span className="tabular-nums text-amber-200">{formatCurrency(amountPayableUsd(spend), "USD")}</span>{" "}
                         payable · {rows.length} account{rows.length === 1 ? "" : "s"}
                       </p>

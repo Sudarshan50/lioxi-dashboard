@@ -11,6 +11,7 @@ import string
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -123,6 +124,9 @@ ERROR_KIND_ACCOUNT = "account"
 ERROR_KIND_NETWORK = "network"
 ERROR_KIND_ROLES = "roles"
 ERROR_KIND_DEPLOY = "deploy"
+# Join stores the account only. K3 deploy stays a manual Pending action.
+JOIN_AUTO_DEPLOY = False
+ACCOUNT_SAVED_MESSAGE = "Account saved."
 _INVALID_SECRET_MARKERS = (
     "aadsts7000215",
     "aadsts7000222",
@@ -888,7 +892,7 @@ async def commit_session(
     # The picked name is the owner tag for both groups. Only the portal
     # account label differs: Lioxi-<Name> for SB, the bare enrolled name for
     # VCS (which then drives the Azure <slug>-proxy stack names).
-    preferred = join_account_name(group, row.account_holder, f"Lioxi-{label or slug}", person)
+    preferred = join_account_name(group, row.account_holder, f"SB-AI-{label or slug}", person)
     display_name = await allocate_submit_name(db, preferred, exclude_id=row.id)
     row.status = STATUS_CREATING_SP
     row.group_tag = group
@@ -952,7 +956,7 @@ async def commit_session(
         return row
     from app.services.join_enrollee_service import is_auto_approve_enabled
 
-    if await is_auto_approve_enabled(db, row.group_tag):
+    if JOIN_AUTO_DEPLOY and await is_auto_approve_enabled(db, row.group_tag):
         try:
             await enqueue_approve(db, row.id, authorized_by=AUTH_AUTO)
             await db.refresh(row)
@@ -970,7 +974,7 @@ async def commit_session(
         {
             "type": "done",
             "status": STATUS_PENDING,
-            "message": "Submitted. An admin will deploy Kimi K3.",
+            "message": ACCOUNT_SAVED_MESSAGE,
         }
     )
     return row
@@ -1214,6 +1218,13 @@ def deploy_payload_from_row(row: SpSubmitRequest, secret: str) -> dict[str, str]
 
 
 async def list_pending(db: AsyncSession) -> list[SpSubmitRequest]:
+    from app.archive import current_archive
+
+    if current_archive():
+        rows = (
+            await db.execute(select(SpSubmitRequest).order_by(SpSubmitRequest.created_at.desc()))
+        ).scalars()
+        return list(rows)
     await expire_stale(db)
     cutoff = _utcnow() - timedelta(days=2)
     rows = (
@@ -1548,6 +1559,8 @@ async def kick_auto_approve_queue(
     db: AsyncSession, group: str | None = None
 ) -> tuple[list[int], list[tuple[int, str]]]:
     """Drain the backlog for one group, or for every group whose toggle is on."""
+    if not JOIN_AUTO_DEPLOY:
+        return [], []
     from app.services.join_enrollee_service import auto_approve_settings
 
     if group is None:
@@ -1714,7 +1727,7 @@ async def execute_approve(
     new_api_weight: int,
     authorized_by: str,
 ) -> list[Any]:
-    from app.services.kimi_deploy_service import KimiDeployError, deploy_accounts
+    from app.services.foundry_onboard import FoundryOnboardError, onboard_submission
 
     row = await get_request_by_id(db, request_id)
     if row is None or row.status != STATUS_APPROVING:
@@ -1733,15 +1746,11 @@ async def execute_approve(
     payload = deploy_payload_from_row(row, secret)
 
     try:
-        results = await deploy_accounts(
-            [payload],
-            1,
-            session=db,
-            new_api_priority=new_api_priority,
-            new_api_weight=new_api_weight,
-            persist_principals=False,
-        )
-    except KimiDeployError as exc:
+        account = await onboard_submission(db, row, secret)
+        results = [SimpleNamespace(ok=True, name=account.name, owner_tag=account.owner_tag, error=None, new_api_present=True)]
+    except Exception as exc:
+        if not isinstance(exc, FoundryOnboardError):
+            logger.exception("Foundry onboard failed for submit %s", request_id)
         await db.refresh(row)
         if approve_aborted(request_id) or row.status != STATUS_APPROVING:
             raise SubmitError("This submission is no longer being approved.") from exc

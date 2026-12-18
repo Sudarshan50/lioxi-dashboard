@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import Button from "@/components/ui/Button";
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import Card from "@/components/ui/Card";
 import Spinner from "@/components/ui/Spinner";
 import { useRevealAccountApiKey } from "@/hooks/useAccounts";
@@ -154,12 +155,14 @@ function modelLine(model: GptModelPlan) {
 }
 
 export default function DeployGptPage() {
+  const readOnly = usePortalReadOnly();
   const [params, setParams] = useSearchParams();
   const requested = Number(params.get("account") || "");
   const accounts = useGptAccounts();
   const job = useGptJob();
   const start = useStartGptDeploy();
   const [query, setQuery] = useState("");
+  const [tier, setTier] = useState<"all" | "10k" | "1k">("all");
   const [selected, setSelected] = useState<number | null>(Number.isFinite(requested) && requested > 0 ? requested : null);
   const [picked, setPicked] = useState<number[]>([]);
   const [checked, setChecked] = useState<string[]>([]);
@@ -168,7 +171,7 @@ export default function DeployGptPage() {
 
   useEffect(() => {
     if (selected != null || !accounts.data?.length) return;
-    const live = accounts.data.find((row) => row.new_api_status === 1 && !row.blocked);
+    const live = accounts.data.find((row) => row.kimi_live) ?? accounts.data.find((row) => row.new_api_status === 1 && !row.blocked);
     setSelected((live ?? accounts.data[0]).id);
   }, [accounts.data, selected]);
 
@@ -182,7 +185,7 @@ export default function DeployGptPage() {
       .filter((model) => model.available && !model.deployed)
       .map((model) => model.name);
     setChecked(names);
-  }, [loadedAccount]);
+  }, [availability.data?.models, loadedAccount]);
 
   useEffect(() => {
     setApiKey(null);
@@ -190,13 +193,16 @@ export default function DeployGptPage() {
 
   const plan = availability.data;
   const remaining = (plan?.models ?? []).filter((model) => model.available && !model.deployed);
-  const channelDeployed = Boolean(accounts.data?.find((row) => row.id === selected)?.gpt_deployed);
-  const stackDeployed =
-    channelDeployed ||
-    ((plan?.models.length ?? 0) > 0 && (plan?.models.some((model) => model.deployed) ?? false) && remaining.length === 0);
+  const selectedRow = accounts.data?.find((row) => row.id === selected);
+  const solPlan = (plan?.models ?? []).find((model) => model.name === "gpt-6.1-sol");
+  const solNeedsChannel = Boolean(solPlan && (solPlan.available || solPlan.deployed) && !selectedRow?.gpt_61_deployed);
+  const channelDeployed = Boolean(selectedRow?.gpt_deployed || selectedRow?.gpt_61_deployed);
+  const stackDeployed = (plan?.models.length ?? 0) > 0 && remaining.length === 0;
 
   useEffect(() => {
-    const deployed = new Set((accounts.data ?? []).filter((row) => row.gpt_deployed).map((row) => row.id));
+    const deployed = new Set(
+      (accounts.data ?? []).filter((row) => row.gpt_deployed && row.gpt_61_deployed).map((row) => row.id),
+    );
     if (deployed.size === 0) return;
     setPicked((current) => {
       const next = current.filter((id) => !deployed.has(id));
@@ -220,16 +226,18 @@ export default function DeployGptPage() {
   const visibleAccounts = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return (accounts.data ?? []).filter((row) => {
+      if (tier !== "all" && row.grant_tier !== tier) return false;
       if (!needle) return true;
-      return [row.name, row.owner_tag, row.resource_name, row.new_api_name, row.location]
+      return [row.name, row.owner_tag, row.resource_name, row.new_api_name, row.location, row.grant_tier]
         .join(" ")
         .toLowerCase()
         .includes(needle);
     });
-  }, [accounts.data, query]);
+  }, [accounts.data, query, tier]);
 
   const busy = Boolean(job.data?.running) || start.isPending;
-  const eligibleVisible = visibleAccounts.filter((row) => !row.blocked && !row.gpt_deployed);
+  const eligibleVisible = visibleAccounts.filter((row) => !row.blocked && !(row.gpt_deployed && row.gpt_61_deployed));
+  const hiddenPicked = picked.filter((id) => !visibleAccounts.some((row) => row.id === id)).length;
 
   function choose(id: number) {
     setSelected(id);
@@ -243,10 +251,7 @@ export default function DeployGptPage() {
   function selectVisible() {
     setPicked((current) => {
       const next = new Set(current);
-      for (const row of eligibleVisible) {
-        if (row.gpt_deployed) continue;
-        next.add(row.id);
-      }
+      for (const row of eligibleVisible) next.add(row.id);
       return [...next];
     });
   }
@@ -255,14 +260,15 @@ export default function DeployGptPage() {
     setChecked((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]));
   }
 
-  async function deploy(ids: number[], stack: boolean) {
+  async function deploy(ids: number[], stack: boolean, models?: string[]) {
+    if (readOnly) return;
     if (!ids.length) return;
     if (ids.length > 1) setLogScope("all");
     try {
       const started = await start.mutateAsync({
         account_ids: ids,
         stack,
-        models: stack ? [] : checked,
+        models: stack ? [] : models ?? checked,
       });
       const skipped = started.skipped?.length ?? 0;
       const who = started.total === 1 ? started.account_name : `${started.total} accounts`;
@@ -280,19 +286,33 @@ export default function DeployGptPage() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
       <div>
-        <h1 className="text-xl font-semibold text-gray-50">Deploy GPT</h1>
+        <h1 className="gradient-title text-2xl font-semibold tracking-tight">Deploy GPT</h1>
         <p className="mt-1 max-w-3xl text-sm text-gray-400">
-          10k accounts only. Each model is deployed at the highest TPM and RPM Azure still has, then added to an O1
-          channel in the gpt-stack group. Spend from that channel is counted on the same account, so the existing stop
-          limit disables the Kimi and GPT channels together.
+          10k and 1k accounts. Each model is deployed at the highest TPM and RPM Azure still has. The classic stack is
+          added on O1 as <span className="font-mono text-gray-300">gpt-astra-proxy</span>, and gpt-6.1-sol as{" "}
+          <span className="font-mono text-gray-300">gpt-61-sol-proxy</span>, both in the gpt-stack group. Spend from
+          those channels is counted on the same account, so the existing stop limit disables the Kimi and GPT channels
+          together.
         </p>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <Card className="h-fit">
           <label className="text-xs font-medium text-gray-400" htmlFor="gpt-account-search">
-            10k accounts
+            10k and 1k accounts
           </label>
+          <div className="mt-2 flex rounded-lg border border-white/[0.08] p-0.5 text-[11px]">
+            {(["all", "10k", "1k"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={`flex-1 rounded-md px-2 py-0.5 ${tier === value ? "bg-white/10 text-gray-100" : "text-gray-400"}`}
+                onClick={() => setTier(value)}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
           <div className="relative mt-2">
             <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
             <input
@@ -304,9 +324,11 @@ export default function DeployGptPage() {
             />
           </div>
           <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-gray-500">{picked.length} selected</span>
+            <span className="text-gray-500">
+              {picked.length} selected{hiddenPicked ? ` · ${hiddenPicked} hidden` : ""}
+            </span>
             <span className="flex gap-2">
-              <button type="button" className="text-indigo-300 hover:text-indigo-100" onClick={selectVisible} disabled={busy}>
+              <button type="button" className="text-teal-300 hover:text-teal-100" onClick={selectVisible} disabled={busy}>
                 Select visible
               </button>
               <button type="button" className="text-gray-400 hover:text-gray-200" onClick={() => setPicked([])} disabled={busy}>
@@ -318,32 +340,38 @@ export default function DeployGptPage() {
             {accounts.isLoading ? (
               <Spinner />
             ) : visibleAccounts.length === 0 ? (
-              <p className="text-sm text-gray-500">No 10k accounts match.</p>
+              <p className="text-sm text-gray-500">No accounts match.</p>
             ) : (
               visibleAccounts.map((row) => {
                 const active = row.id === selected;
-                const done = row.gpt_deployed;
+                const hasSol = row.gpt_61_deployed;
+                const hasStack = row.gpt_deployed;
+                const done = hasSol && hasStack;
                 const live = row.new_api_status === 1 && !row.blocked;
                 return (
                   <div
                     key={row.id}
                     className={`flex items-start gap-2 rounded-lg px-2 py-2 ${
-                      active ? "bg-accent/15 text-indigo-100" : "text-gray-300"
+                      active ? "bg-accent/15 text-teal-100" : "text-gray-300"
                     }`}
                   >
                     <input
                       type="checkbox"
                       className="mt-1"
-                      aria-label={`Deploy GPT on ${row.name}`}
+                      aria-label={`Select ${row.name}`}
                       checked={picked.includes(row.id)}
                       disabled={busy || row.blocked || done}
                       onChange={() => toggleAccount(row.id)}
                     />
                     <button type="button" onClick={() => choose(row.id)} className="min-w-0 flex-1 text-left">
                       <span className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-medium">{row.name}</span>
-                        <span className={`text-[10px] ${done || live ? "text-emerald-300" : "text-gray-500"}`}>
-                          {row.blocked ? "blocked" : done ? "deployed" : live ? "live" : "off"}
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-medium">{row.name}</span>
+                          {row.grant_tier && <span className="shrink-0 text-[10px] text-gray-500">{row.grant_tier}</span>}
+                          {row.kimi_live && <span className="shrink-0 text-[10px] text-emerald-300">kimi</span>}
+                        </span>
+                        <span className={`shrink-0 text-[10px] ${done || hasSol || hasStack || live ? "text-emerald-300" : "text-gray-500"}`}>
+                          {row.blocked ? "blocked" : done ? "gpt" : hasSol ? "6.1" : hasStack ? "stack" : live ? "live" : "off"}
                         </span>
                       </span>
                       <span className="mt-0.5 block truncate text-[11px] text-gray-500">
@@ -355,18 +383,32 @@ export default function DeployGptPage() {
               })
             )}
           </div>
-          <Button className="mt-3 w-full" disabled={busy || picked.length === 0} onClick={() => void deploy(picked, true)}>
+          <Button
+            className="mt-3 w-full"
+            disabled={readOnly || busy || picked.length === 0}
+            onClick={() => void deploy(picked, false, ["gpt-6.1-sol"])}
+          >
             <Sparkles size={15} />
-            Deploy GPT{picked.length ? ` · ${picked.length}` : ""}
+            Deploy gpt-6.1-sol{picked.length ? ` · ${picked.length}` : ""}
           </Button>
+          <button
+            type="button"
+            className="mt-2 w-full text-[11px] text-gray-400 hover:text-gray-200 disabled:opacity-40"
+            disabled={readOnly || busy || picked.length === 0}
+            onClick={() => void deploy(picked, true)}
+          >
+            Deploy full stack{picked.length ? ` · ${picked.length}` : ""}
+          </button>
           <p className="mt-2 text-[11px] leading-relaxed text-gray-500">
-            Deploys the full GPT stack on every selected account, several at a time.
+            Active Kimi K3 accounts are listed first and start first in a batch. gpt-6.1-sol or the full GPT stack
+            runs on every selected 10k and 1k account, several at a time. A model already at its quota is left as it
+            is. Accounts that already have both channels are skipped.
           </p>
         </Card>
 
         <Card>
           {!selected ? (
-            <p className="text-sm text-gray-400">Select a 10k account.</p>
+            <p className="text-sm text-gray-400">Select an account.</p>
           ) : availability.isLoading ? (
             <Spinner />
           ) : availability.isError ? (
@@ -383,32 +425,48 @@ export default function DeployGptPage() {
                     {money(plan.stop_at_usd)}
                   </p>
                 </div>
-                {stackDeployed ? (
-                  <div className="flex w-full min-w-0 flex-col gap-1 sm:max-w-md">
-                    {plan.endpoint ? <CopyValueRow label="Endpoint" value={plan.endpoint} /> : null}
-                    <GptApiKeyRow accountId={plan.account_id} apiKey={apiKey} onApiKey={setApiKey} />
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      variant="secondary"
-                      disabled={busy || selected == null || checked.length === 0}
-                      onClick={() => selected != null && void deploy([selected], false)}
-                    >
-                      Deploy models
-                    </Button>
-                    <Button
-                      disabled={busy || selected == null || remaining.length === 0}
-                      onClick={() => selected != null && void deploy([selected], true)}
-                    >
-                      <Sparkles size={15} />
-                      Deploy GPT stack
-                    </Button>
-                  </div>
-                )}
+                <div className="flex w-full min-w-0 flex-col gap-2 sm:max-w-md sm:items-end">
+                  {(remaining.length > 0 || solNeedsChannel) && (
+                    <div className="flex flex-wrap gap-2">
+                      {remaining.length > 0 && (
+                        <Button
+                          variant="secondary"
+                          disabled={busy || selected == null || checked.length === 0}
+                          onClick={() => selected != null && void deploy([selected], false)}
+                        >
+                          Deploy models
+                        </Button>
+                      )}
+                      {solNeedsChannel && (
+                        <Button
+                          disabled={busy || selected == null}
+                          onClick={() => selected != null && void deploy([selected], false, ["gpt-6.1-sol"])}
+                        >
+                          <Sparkles size={15} />
+                          Deploy gpt-6.1-sol
+                        </Button>
+                      )}
+                      {(selectedRow?.grant_tier === "10k" || selectedRow?.grant_tier === "1k") && remaining.length > 0 && (
+                        <Button
+                          variant="secondary"
+                          disabled={busy || selected == null}
+                          onClick={() => selected != null && void deploy([selected], true)}
+                        >
+                          Deploy GPT stack
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {(stackDeployed || channelDeployed) && (
+                    <div className="flex w-full min-w-0 flex-col gap-1">
+                      {plan.endpoint ? <CopyValueRow label="Endpoint" value={plan.endpoint} /> : null}
+                      <GptApiKeyRow accountId={plan.account_id} apiKey={apiKey} onApiKey={setApiKey} />
+                    </div>
+                  )}
+                </div>
               </div>
               {job.data?.running && (
-                <p className="text-xs text-indigo-200">
+                <p className="text-xs text-teal-200">
                   Deploying {job.data.done}/{job.data.total}
                   {job.data.current ? ` · ${job.data.current}` : ""} — progress is in the log below.
                 </p>

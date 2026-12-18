@@ -67,6 +67,31 @@ class ChannelCard(BaseModel):
     spend_usd: float = 0
 
 
+class FoundryModelResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, protected_namespaces=())
+
+    model_name: str
+    sku: str | None = None
+    capacity: int | None = None
+    tpm: int | None = None
+    rpm: int | None = None
+    state: str = "available"
+    model_format: str | None = None
+    model_version: str | None = None
+    ping_ok: bool = False
+    error: str | None = None
+
+
+class FoundryDeployRequest(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
+    model_name: str
+
+
+class QuotaWatchRequest(BaseModel):
+    enabled: bool
+
+
 class AccountResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -117,6 +142,9 @@ class AccountResponse(BaseModel):
     channel_cards: list[ChannelCard] = Field(default_factory=list)
     has_api_key: bool = False
     email: str | None = None
+    quota_watch: bool = False
+    has_foundry: bool = False
+    foundry_models: list[FoundryModelResponse] = Field(default_factory=list)
 
 
 class AccountApiKeyResponse(BaseModel):

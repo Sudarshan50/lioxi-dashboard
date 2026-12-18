@@ -13,6 +13,7 @@ import EmptyState from "@/components/ui/EmptyState";
 import OwnerChips from "@/components/ui/OwnerChips";
 import Select from "@/components/ui/Select";
 import Spinner from "@/components/ui/Spinner";
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import { useAccounts, useSyncAccounts } from "@/hooks/useAccounts";
 import { useAccountGroups, useDeleteAccountGroup } from "@/hooks/useAccountGroups";
 import { useUsdInrRate } from "@/hooks/useDashboard";
@@ -61,6 +62,7 @@ type GrantFilter = "all" | "1k" | "10k";
 
 export default function AccountsPage() {
   const navigate = useNavigate();
+  const readOnly = usePortalReadOnly();
   const { data: accounts, isLoading, isError: accountsError } = useAccounts();
   const { data: groups, isLoading: isGroupsLoading, isError: groupsError } = useAccountGroups();
   const { syncAccounts, progress, isSyncing } = useSyncAccounts();
@@ -85,6 +87,10 @@ export default function AccountsPage() {
       toastError("Could not load accounts or groups. Try refreshing the page.", { toastId: "accounts-load" });
     }
   }, [accountsError, groupsError]);
+
+  useEffect(() => {
+    if (readOnly) setGatewayFilter("all");
+  }, [readOnly]);
 
   async function handleSyncAll() {
     const ids = (accounts ?? []).map((account) => account.id);
@@ -208,8 +214,13 @@ export default function AccountsPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="gradient-title text-2xl font-semibold tracking-tight">Accounts</h1>
-          <p className="mt-1 text-sm text-gray-500">Azure OpenAI / Foundry accounts monitored via read-only service principals</p>
+          <p className="mt-1 text-sm text-gray-500">
+            {readOnly
+              ? "Archived accounts, including each account holder. Nothing on this page is deleted."
+              : "Azure OpenAI / Foundry accounts monitored via read-only service principals"}
+          </p>
         </div>
+        {!readOnly && (
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:shrink-0">
           {accounts && accounts.length > 0 && (
             <Button variant="secondary" onClick={handleSyncAll} isLoading={isSyncing} className="w-full tabular-nums sm:w-auto">
@@ -227,6 +238,7 @@ export default function AccountsPage() {
             <Plus size={16} /> Add account
           </Button>
         </div>
+        )}
       </div>
 
       {accounts && accounts.length > 0 && (
@@ -249,9 +261,11 @@ export default function AccountsPage() {
       <section className="flex flex-col gap-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="text-sm font-semibold text-gray-200">Account groups</h2>
+          {!readOnly && (
           <Button onClick={openCreateGroup} className="w-full text-xs sm:w-auto">
             <Plus size={14} /> Create group
           </Button>
+          )}
         </div>
 
         {isGroupsLoading ? (
@@ -280,7 +294,7 @@ export default function AccountsPage() {
                   </p>
                   {(stats.pool > 0 || stats.spend > 0) && (
                     <p className="text-xs text-gray-500">
-                      <span className="tabular-nums text-violet-300">{formatCurrency(stats.spend, "USD")}</span>
+                      <span className="tabular-nums text-cyan-300">{formatCurrency(stats.spend, "USD")}</span>
                       / <span className="tabular-nums text-gray-200">{formatCurrency(stats.pool, "USD")}</span> pool
                       {stats.count ? ` (${stats.count})` : ""}
                       {!group.auto && (stats.oneK.activeCount > 0 || stats.tenK.activeCount > 0) ? (
@@ -292,6 +306,7 @@ export default function AccountsPage() {
                       ) : null}
                     </p>
                   )}
+                  {!readOnly && (
                   <div className="mt-1 flex gap-2">
                     <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => openEditGroup(group)}>
                       <Pencil size={13} /> Edit
@@ -305,6 +320,7 @@ export default function AccountsPage() {
                       <Trash2 size={13} />
                     </Button>
                   </div>
+                  )}
                 </Card>
               );
             })}
@@ -412,7 +428,7 @@ export default function AccountsPage() {
               <div className="mt-3 flex flex-col gap-1 text-xs text-gray-500">
                 <p>
                   Combined for {ownerFilter === UNTAGGED_OWNER ? "untagged" : ownerFilter}:{" "}
-                  <span className="tabular-nums text-violet-300">{formatCurrency(ownerTotals.spend, "USD")}</span> spend ·{" "}
+                  <span className="tabular-nums text-cyan-300">{formatCurrency(ownerTotals.spend, "USD")}</span> spend ·{" "}
                   <span className="tabular-nums text-amber-200">{formatCurrency(ownerTotals.payable, "USD")}</span> payable ·{" "}
                   <span className="tabular-nums text-gray-300">{ownerTotals.count}</span> account
                   {ownerTotals.count === 1 ? "" : "s"}
@@ -447,7 +463,7 @@ export default function AccountsPage() {
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <h3 className="text-sm font-semibold text-gray-200">{tag}</h3>
                       <p className="text-right text-xs text-gray-500">
-                        <span className="tabular-nums text-violet-300">{formatCurrency(totals.spend, "USD")}</span> spend ·{" "}
+                        <span className="tabular-nums text-cyan-300">{formatCurrency(totals.spend, "USD")}</span> spend ·{" "}
                         <span className="tabular-nums text-amber-200">{formatCurrency(totals.payable, "USD")}</span> payable ·{" "}
                         {totals.count} account{totals.count === 1 ? "" : "s"}
                         <span className="mt-0.5 block">
@@ -475,9 +491,13 @@ export default function AccountsPage() {
         ) : (
           <EmptyState
             icon={<Cloud size={28} className="text-gray-600" />}
-            title="No accounts yet"
-            description="Add your first Azure account to start monitoring usage."
-            action={<Button onClick={() => setIsModalOpen(true)}>Add account</Button>}
+            title={readOnly ? "No archived accounts" : "No accounts yet"}
+            description={
+              readOnly
+                ? "This period has no accounts."
+                : "The live portal is ready for new accounts. Open FM-Sept-Dec under Past data to see the archived ones."
+            }
+            action={readOnly ? undefined : <Button onClick={() => setIsModalOpen(true)}>Add account</Button>}
           />
         )}
       </section>
@@ -523,6 +543,8 @@ function matchesAccountSearch(account: Account, rawQuery: string, groupNames: st
       account.new_api_tag,
       account.new_api_gateway,
       account.blocked ? "blocked" : "",
+      account.has_foundry ? "foundry" : "",
+      ...(account.foundry_models ?? []).map((model) => model.model_name),
       ...groupNames,
     ]
       .filter(Boolean)
@@ -543,7 +565,7 @@ function gatewayLabels(account: Account): Set<string> {
 function matchesGatewayFilter(account: Account, filter: GatewayFilter): boolean {
   const labels = gatewayLabels(account);
   if (filter === "all") return true;
-  if (filter === "enabled") return isGatewayEnabled(account);
+  if (filter === "enabled") return isGatewayEnabled(account) || Boolean(account.has_foundry);
   if (filter === "none") return labels.size === 0;
   if (filter === "both") return labels.has("O1") && labels.has("O2");
   if (filter === "o1") return labels.has("O1");
@@ -591,7 +613,7 @@ function GrantSpendCard({
       aria-pressed={selected}
       className={
         selected
-          ? "rounded-2xl border border-violet-400/40 bg-violet-500/10 bg-card-sheen p-4 text-left shadow-card transition-colors"
+          ? "rounded-2xl border border-cyan-400/40 bg-cyan-500/10 bg-card-sheen p-4 text-left shadow-card transition-colors"
           : "rounded-2xl border border-white/[0.06] bg-surface-raised/80 bg-card-sheen p-4 text-left shadow-card transition-colors hover:border-white/[0.12]"
       }
     >
