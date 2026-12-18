@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Inbox, Wallet } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import Badge from "@/components/ui/Badge";
 import GroupBadge from "@/components/ui/GroupBadge";
 import GroupChips from "@/components/ui/GroupChips";
@@ -62,6 +63,7 @@ function SubmitCard({
   onDecline: () => void;
   onApprove?: () => void;
 }) {
+  const readOnly = usePortalReadOnly();
   const failed = row.status === "failed";
   const rolesFailed = failed && row.error_kind === "roles";
   const deployFailed = failed && row.error_kind === "deploy";
@@ -130,14 +132,14 @@ function SubmitCard({
             and this card.
           </div>
         )}
-        {inFlight && <div className="text-indigo-300">Running on the server. You can leave this page.</div>}
+        {inFlight && <div className="text-teal-300">Running on the server. You can leave this page.</div>}
         {row.error_message && (
           <div className="whitespace-pre-wrap break-words rounded-lg border border-red-500/20 bg-red-500/10 px-2.5 py-2 text-red-300">
             {row.error_message}
           </div>
         )}
       </dl>
-      {(canDecline || canApprove) && (
+      {!readOnly && (canDecline || canApprove) && (
         <div className="flex flex-wrap justify-end gap-2">
           {canDecline && (
             <Button
@@ -175,6 +177,7 @@ function SubmitCard({
 }
 
 export default function PendingPage() {
+  const readOnly = usePortalReadOnly();
   const queryClient = useQueryClient();
   const defaults = useKimiDeployDefaults();
   const saveDefaults = useSaveKimiDeployDefaults();
@@ -392,6 +395,7 @@ export default function PendingPage() {
           Auto-approve is on for {autoApproveOn.map(groupLabel).join(" and ")}.
         </p>
       )}
+      {!readOnly && (
       <Card className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-gray-200">Default priority / weight</h2>
@@ -441,8 +445,9 @@ export default function PendingPage() {
           Save defaults
         </Button>
       </Card>
+      )}
       {inflight.length > 0 && (
-        <p className="rounded-xl border border-accent/25 bg-accent/[0.07] px-4 py-3 text-sm text-indigo-100">
+        <p className="rounded-xl border border-accent/25 bg-accent/[0.07] px-4 py-3 text-sm text-teal-100">
           {inflight.length} job{inflight.length === 1 ? "" : "s"} running on the server. This page only checks status —
           closing it does not stop the work.
         </p>
@@ -465,6 +470,7 @@ export default function PendingPage() {
                 <AlertTriangle size={16} className="text-red-400" />
                 <h2 className="text-sm font-semibold text-gray-100">Join / deploy errors</h2>
                 <Badge tone="error">{failedRows.length}</Badge>
+                {!readOnly && (
                 <div className="ml-auto flex flex-wrap items-center gap-2">
                   <Button
                     variant="danger"
@@ -486,6 +492,7 @@ export default function PendingPage() {
                     </Button>
                   )}
                 </div>
+                )}
               </div>
               <p className="text-xs text-gray-500">
                 Retry deploy if K3 failed after the identity was stored (quota/model access). Clear leftover or Decline
@@ -515,7 +522,7 @@ export default function PendingPage() {
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-gray-100">Ready to approve</h2>
               <Badge tone="info">{waiting.length}</Badge>
-              {waiting.length > 0 && (
+              {!readOnly && waiting.length > 0 && (
                 <Button
                   className="ml-auto px-3 py-1.5 text-xs"
                   disabled={busy}

@@ -21,3 +21,4 @@ class AzureOpenaiKey(Base, TimestampMixin):
     deployment_name: Mapped[str | None] = mapped_column(String(128), nullable=True, default=None)
     api_key_encrypted: Mapped[str] = mapped_column(Text)
     owner_tag: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)

@@ -3,6 +3,7 @@ import { Rocket, Search, Trash2, Upload } from "lucide-react";
 import { ChangeEvent, DragEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import DeployedKimiCard from "@/components/deploy/DeployedKimiCard";
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Spinner from "@/components/ui/Spinner";
@@ -54,6 +55,7 @@ try {
 }
 
 export default function DeployK3Page() {
+  const readOnly = usePortalReadOnly();
   const queryClient = useQueryClient();
   const status = useKimiDeployStatus();
   const stored = useKimiStoredAccounts();
@@ -370,6 +372,7 @@ export default function DeployK3Page() {
   }
 
   async function handleDeploy() {
+    if (readOnly) return;
     setError(null);
     setNotice(null);
     const accounts = commitSecrets();
@@ -910,7 +913,7 @@ export default function DeployK3Page() {
     }
     if (
       !window.confirm(
-        `Apply the Lioxi custom content filter to ${payloads.length} elevated K3 stack${payloads.length === 1 ? "" : "s"} listed here? High on hate/sexual/violence/self-harm; jailbreak and protected material off.`
+        `Apply the SB-AI custom content filter to ${payloads.length} elevated K3 stack${payloads.length === 1 ? "" : "s"} listed here? High on hate/sexual/violence/self-harm; jailbreak and protected material off.`
       )
     ) {
       return;
@@ -926,7 +929,7 @@ export default function DeployK3Page() {
       setNotice(
         failed.length > 0
           ? `Content filter applied on ${response.ok_count}, failed ${response.fail_count}.`
-          : `Content filter LioxiCustom applied on ${response.ok_count} stack${response.ok_count === 1 ? "" : "s"}.`
+          : `SB-AI content filter applied on ${response.ok_count} stack${response.ok_count === 1 ? "" : "s"}.`
       );
       if (failed.length > 0) {
         setError(failed.map((row) => `${row.name ?? "account"}: ${row.error}`).join("; "));
@@ -961,7 +964,7 @@ export default function DeployK3Page() {
           </p>
         </div>
         <div className="flex w-full shrink-0 flex-col items-stretch gap-2 sm:w-auto sm:items-end">
-          <Button onClick={() => void handleDeploy()} isLoading={deploying} disabled={busy || !canDeploy} className="sm:w-auto">
+          <Button onClick={() => void handleDeploy()} isLoading={deploying} disabled={readOnly || busy || !canDeploy} className="sm:w-auto">
             {!deploying && <Rocket size={16} />}
             {deploying
               ? "Running on server…"
@@ -977,7 +980,7 @@ export default function DeployK3Page() {
 
       {status.isLoading && <Spinner />}
       {deploying && (
-        <p className="rounded-xl border border-accent/25 bg-accent/[0.07] px-4 py-3 text-sm text-indigo-100">
+        <p className="rounded-xl border border-accent/25 bg-accent/[0.07] px-4 py-3 text-sm text-teal-100">
           Deploy is running on the server
           {serverJob.data?.total ? ` (${serverJob.data.total} account${serverJob.data.total === 1 ? "" : "s"})` : ""}.
           You can leave this page — it will keep going.
@@ -1194,7 +1197,7 @@ export default function DeployK3Page() {
                   onClick={() => void handleApplyContentFilter()}
                   isLoading={applyContentFilter.isPending}
                   disabled={busy || liveResults.length === 0}
-                  title="Attach the Lioxi custom content filter to the elevated Deploy K3 stacks listed here"
+                  title="Attach the SB-AI custom content filter to the elevated Deploy K3 stacks listed here"
                 >
                   Apply content filter
                 </Button>

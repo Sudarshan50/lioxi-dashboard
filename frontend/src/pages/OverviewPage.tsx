@@ -13,6 +13,7 @@ import GatewayToggle, { GatewayView } from "@/components/ui/GatewayToggle";
 import Select from "@/components/ui/Select";
 import Spinner from "@/components/ui/Spinner";
 import StatCard from "@/components/ui/StatCard";
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import { useAccountGroups } from "@/hooks/useAccountGroups";
 import { useAccounts, useSyncAccounts } from "@/hooks/useAccounts";
 import {
@@ -41,6 +42,7 @@ const RANGE_OPTIONS = [
 const ALL = "all";
 
 export default function OverviewPage() {
+  const readOnly = usePortalReadOnly();
   const [range, setRange] = useState("7d");
   const [accountFilter, setAccountFilter] = useState<string>(ALL);
   const [modelFilter, setModelFilter] = useState<string>(ALL);
@@ -324,6 +326,7 @@ export default function OverviewPage() {
                 <HandCoins size={16} />
                 Export payable
               </Button>
+              {!readOnly && (
               <Button
                 variant="secondary"
                 onClick={handleSync}
@@ -338,6 +341,7 @@ export default function OverviewPage() {
                     ? "Sync"
                     : "Sync all"}
               </Button>
+              )}
             </>
           )}
         </div>

@@ -44,3 +44,4 @@ class SpSubmitRequest(Base, TimestampMixin):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     authorized_by: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)

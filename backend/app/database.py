@@ -60,6 +60,7 @@ _ACCOUNT_EXTRA_COLUMNS = (
     ("blocked", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("openai_api_key_encrypted", "TEXT"),
     ("group_tag", "VARCHAR(8) NOT NULL DEFAULT 'sb'"),
+    ("quota_watch", "BOOLEAN NOT NULL DEFAULT FALSE"),
 )
 
 
@@ -283,6 +284,127 @@ async def _ensure_sp_elevated_access(conn) -> None:
     )
 
 
+_ARCHIVE_TABLES = (
+    "provider_accounts",
+    "sp_submit_requests",
+    "azure_service_principals",
+    "sync_notifications",
+    "gpt_deploy_logs",
+    "azure_openai_keys",
+    "account_groups",
+    "foundry_deployments",
+)
+
+
+async def _index_definition(conn, name: str) -> str | None:
+    return (
+        await conn.execute(text("SELECT pg_get_indexdef(to_regclass(:name))"), {"name": name})
+    ).scalar()
+
+
+async def _replace_unique_index(conn, name: str, create_sql: str) -> None:
+    """Swap a full unique index for one that ignores archived rows, once."""
+    definition = await _index_definition(conn, name) or ""
+    if "archive_label" in definition:
+        return
+    await conn.execute(text(f"DROP INDEX IF EXISTS {name}"))
+    await conn.execute(text(create_sql))
+
+
+async def _ensure_portal_archive(conn) -> None:
+    """Mark the current portal as FM-Sept-Dec once, without deleting any row.
+
+    Live uniqueness (account name, subscription, group name) ignores archived
+    rows so the portal can be started again for the same holders.
+    """
+    from app.archive import ARCHIVE_SETTING_KEY, PORTAL_ARCHIVE_LABEL
+
+    for table in _ARCHIVE_TABLES:
+        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS archive_label VARCHAR(32)"))
+        await conn.execute(
+            text(f"CREATE INDEX IF NOT EXISTS ix_{table}_archive_label ON {table} (archive_label)")
+        )
+
+    await _replace_unique_index(
+        conn,
+        "ix_provider_accounts_name",
+        """
+        CREATE UNIQUE INDEX ix_provider_accounts_name
+        ON provider_accounts (name)
+        WHERE archive_label IS NULL
+        """,
+    )
+    await _replace_unique_index(
+        conn,
+        "ix_azure_service_principals_subscription_id",
+        """
+        CREATE UNIQUE INDEX ix_azure_service_principals_subscription_id
+        ON azure_service_principals (subscription_id)
+        WHERE archive_label IS NULL
+        """,
+    )
+    await _replace_unique_index(
+        conn,
+        "ix_account_groups_name",
+        """
+        CREATE UNIQUE INDEX ix_account_groups_name
+        ON account_groups (name)
+        WHERE archive_label IS NULL
+        """,
+    )
+    await _replace_unique_index(
+        conn,
+        "uq_sp_submit_name",
+        """
+        CREATE UNIQUE INDEX uq_sp_submit_name
+        ON sp_submit_requests (lower(name))
+        WHERE name IS NOT NULL AND btrim(name) <> '' AND archive_label IS NULL
+        """,
+    )
+    await _replace_unique_index(
+        conn,
+        "uq_sp_submit_live_subscription",
+        """
+        CREATE UNIQUE INDEX uq_sp_submit_live_subscription
+        ON sp_submit_requests (lower(subscription_id))
+        WHERE status IN ('pending_approval', 'creating_sp', 'approving')
+          AND subscription_id IS NOT NULL
+          AND btrim(subscription_id) <> ''
+          AND archive_label IS NULL
+        """,
+    )
+    key_definition = await _index_definition(conn, "uq_azure_openai_keys_sub_resource") or ""
+    if "archive_label" not in key_definition:
+        await conn.execute(
+            text("ALTER TABLE azure_openai_keys DROP CONSTRAINT IF EXISTS uq_azure_openai_keys_sub_resource")
+        )
+        await conn.execute(text("DROP INDEX IF EXISTS uq_azure_openai_keys_sub_resource"))
+        await conn.execute(
+            text(
+                """
+                CREATE UNIQUE INDEX uq_azure_openai_keys_sub_resource
+                ON azure_openai_keys (subscription_id, resource_name)
+                WHERE archive_label IS NULL
+                """
+            )
+        )
+
+    done = (
+        await conn.execute(text("SELECT 1 FROM app_settings WHERE key = :key"), {"key": ARCHIVE_SETTING_KEY})
+    ).scalar()
+    if done:
+        return
+    for table in _ARCHIVE_TABLES:
+        await conn.execute(
+            text(f"UPDATE {table} SET archive_label = :label WHERE archive_label IS NULL"),
+            {"label": PORTAL_ARCHIVE_LABEL},
+        )
+    await conn.execute(
+        text("INSERT INTO app_settings (key, value) VALUES (:key, :value)"),
+        {"key": ARCHIVE_SETTING_KEY, "value": PORTAL_ARCHIVE_LABEL},
+    )
+
+
 async def init_models() -> None:
     import app.models  # noqa: F401 - registers ORM models on Base.metadata before create_all
 
@@ -296,3 +418,4 @@ async def init_models() -> None:
         await _ensure_submit_indexes(conn)
         await _ensure_submit_name_unique(conn)
         await _ensure_sp_elevated_access(conn)
+        await _ensure_portal_archive(conn)

@@ -19,3 +19,4 @@ class SyncNotification(Base, TimestampMixin):
     new_api_name: Mapped[str | None] = mapped_column(String(128), nullable=True, default=None)
     detail: Mapped[str] = mapped_column(String(256), default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)

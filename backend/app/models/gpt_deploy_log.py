@@ -19,3 +19,4 @@ class GptDeployLog(Base):
     level: Mapped[str] = mapped_column(String(16), default="info")
     message: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)

@@ -5,13 +5,16 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.archive import ARCHIVE_HEADER, PORTAL_ARCHIVE_LABEL, archive_period
 
 from app.config import get_settings
 from app.database import SessionLocal, init_models
 from app.runtime import configure_runtime
 from app.dependencies import get_sync_orchestrator
 from app.repositories.admin_repository import AdminRepository
-from app.routers import account_groups, accounts, alerts, auth, ban, dashboard, gpt_deploy, kimi_deploy, models, notifications, pending, registered_models, submit, system, telegram
+from app.routers import account_groups, accounts, alerts, archives, auth, ban, dashboard, gpt_deploy, kimi_deploy, models, notifications, pending, registered_models, submit, system, telegram
 from app.services.alert_service import (
     DEFAULT_AZURE_SYNC_INTERVAL_MINUTES,
     DEFAULT_SYNC_INTERVAL_MINUTES,
@@ -92,8 +95,39 @@ async def lifespan(app: FastAPI):
         cleanup_stale_config_dirs()
 
 
-app = FastAPI(title="Lioxi", lifespan=lifespan)
+class ArchiveScopeMiddleware:
+    """Apply X-Portal-Archive for the whole request. Writes stay read-only."""
 
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {key.decode("latin1").lower(): value.decode("latin1") for key, value in scope.get("headers", [])}
+        raw = headers.get(ARCHIVE_HEADER, "").strip()
+        method = scope.get("method", "GET").upper()
+        path = scope.get("path", "")
+        if raw and raw != PORTAL_ARCHIVE_LABEL:
+            response = JSONResponse({"detail": "Unknown archive."}, status_code=400)
+            await response(scope, receive, send)
+            return
+        reveal_key = method == "POST" and path.endswith("/api-key") and not path.endswith("/rotate-key")
+        if raw and method not in {"GET", "HEAD", "OPTIONS"} and not reveal_key:
+            response = JSONResponse({"detail": f"{PORTAL_ARCHIVE_LABEL} is read-only."}, status_code=403)
+            await response(scope, receive, send)
+            return
+        token = archive_period.set(raw or None)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            archive_period.reset(token)
+
+
+app = FastAPI(title="SB-AI", lifespan=lifespan)
+
+app.add_middleware(ArchiveScopeMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -103,6 +137,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(archives.router)
 app.include_router(accounts.router)
 app.include_router(alerts.router)
 app.include_router(account_groups.router)

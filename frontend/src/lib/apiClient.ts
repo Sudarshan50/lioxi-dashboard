@@ -1,5 +1,7 @@
 import axios from "axios";
 
+import { portalArchiveLabel } from "@/lib/portalArchive";
+
 const apiClient = axios.create({
   baseURL: "",
 });
@@ -8,6 +10,11 @@ apiClient.interceptors.request.use((config) => {
   const token = localStorage.getItem("access_token");
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  const url = String(config.url ?? "");
+  const archive = portalArchiveLabel();
+  if (archive && !url.includes("/api/auth/")) {
+    config.headers["X-Portal-Archive"] = archive;
   }
   return config;
 });

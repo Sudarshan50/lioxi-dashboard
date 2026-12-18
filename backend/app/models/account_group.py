@@ -15,3 +15,4 @@ class AccountGroup(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)

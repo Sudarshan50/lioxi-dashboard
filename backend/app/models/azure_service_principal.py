@@ -20,3 +20,4 @@ class AzureServicePrincipal(Base, TimestampMixin):
     subscription_name: Mapped[str | None] = mapped_column(String(256), nullable=True, default=None)
     owner_tag: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     elevated_access: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)

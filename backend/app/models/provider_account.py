@@ -66,6 +66,10 @@ class ProviderAccount(Base, TimestampMixin):
     payable_settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     at_cap_manual: Mapped[bool] = mapped_column(default=False, server_default="false")
     blocked: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # When true, Azure sync raises this account's Foundry TPM/RPM if quota grows.
+    quota_watch: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # Null is the live portal. A label such as FM-Sept-Dec is viewable past data.
+    archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)
 
     @property
     def has_api_key(self) -> bool:
