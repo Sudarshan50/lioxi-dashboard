@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -25,10 +26,12 @@ from app.services import telegram_service
 from app.services.telegram_service import TelegramError, clear_chat, clear_group_snapshot, start_clear_group_chat
 
 
-def _acct(name, owner, spend, live=True, channel=None, grant=10000, gateway="O1"):
+def _acct(name, owner, spend, live=True, channel=None, grant=10000, gateway="O1", email=None, created_at=None):
     return SimpleNamespace(
         name=name,
         owner_tag=owner,
+        email=email,
+        created_at=created_at,
         new_api_name=channel or name,
         new_api_gateway=gateway,
         new_api_cost_usd=spend,
@@ -61,11 +64,35 @@ class PeopleUsage(unittest.TestCase):
         text = _person_card(
             "Gaurav",
             [
-                _acct("Old", "Gaurav", 20, live=False, channel="kimi-old"),
-                _acct("Gaurav1", "Gaurav", 3180.53, channel="kimi-k3-500k-proxy-20"),
+                _acct(
+                    "Old",
+                    "Gaurav",
+                    20,
+                    live=False,
+                    channel="kimi-old",
+                    email="old@example.com",
+                    created_at=datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc),
+                ),
+                _acct(
+                    "Gaurav1",
+                    "Gaurav",
+                    3180.53,
+                    channel="kimi-k3-500k-proxy-20",
+                    email="gaurav@example.com",
+                    created_at=datetime(2026, 10, 6, 15, 34, tzinfo=timezone.utc),
+                ),
             ],
+            include_email=True,
+            include_added=True,
         )
         self.assertIn("Projected income: <b>$384.06</b>", text)
+        self.assertIn("Email: gaurav@example.com", text)
+        self.assertIn("Email: old@example.com", text)
+        self.assertLess(text.index("kimi-k3-500k-proxy-20"), text.index("Email: gaurav@example.com"))
+        self.assertLess(text.index("Email: gaurav@example.com"), text.index("kimi-old"))
+        self.assertLess(text.index("kimi-old"), text.index("Email: old@example.com"))
+        self.assertIn("Added: 1 Sep 2026, 09:00 UTC", text)
+        self.assertIn("Added: 6 Oct 2026, 15:34 UTC", text)
         self.assertIn("<b>1.</b>", text)
         self.assertIn("<b>2.</b>", text)
         self.assertIn("<code>kimi-k3-500k-proxy-20</code>", text)
@@ -160,12 +187,13 @@ class PeopleUsage(unittest.TestCase):
         text = _live_card(
             "Gaurav",
             [
-                _acct("Old", "Gaurav", 20, live=False, channel="kimi-old"),
-                _acct("Gaurav1", "Gaurav", 3180.53, channel="kimi-k3-500k-proxy-20"),
-                _acct("Gaurav2", "Gaurav", 500, channel="kimi-k3-500k-proxy-21"),
+                _acct("Old", "Gaurav", 20, live=False, channel="kimi-old", email="old@example.com"),
+                _acct("Gaurav1", "Gaurav", 3180.53, channel="kimi-k3-500k-proxy-20", email="gaurav@example.com"),
+                _acct("Gaurav2", "Gaurav", 500, channel="kimi-k3-500k-proxy-21", email="gaurav@example.com"),
             ],
         )
         self.assertNotIn("Projected income", text)
+        self.assertNotIn("gaurav@example.com", text)
         self.assertIn("<b>1.</b>", text)
         self.assertIn("<b>2.</b>", text)
         self.assertIn("kimi-k3-500k-proxy-20", text)

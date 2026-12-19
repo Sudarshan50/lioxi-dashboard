@@ -281,6 +281,24 @@ def _person_label(account) -> str:
     return tag or UNTAGGED_PERSON
 
 
+def _added_stamp(account) -> datetime | None:
+    value = getattr(account, "created_at", None)
+    return value if isinstance(value, datetime) else None
+
+
+def _format_added(value: datetime) -> str:
+    when = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return f"{when.day} {when.strftime('%b %Y, %H:%M')} UTC"
+
+
+async def _stamp_emails(session, accounts) -> None:
+    from app.services.service_principal_store import emails_by_subscription
+
+    emails = await emails_by_subscription(session)
+    for account in accounts:
+        account.email = emails.get((getattr(account, "subscription_id", None) or "").strip().lower())
+
+
 def _sort_accounts(accounts):
     return sorted(accounts, key=lambda a: (not _is_live(a), -_spend(a), (a.name or "").lower()))
 
@@ -414,7 +432,13 @@ def _people_keyboard(
 _EMPTY_KEYBOARD = {"inline_keyboard": []}
 
 
-def _channel_block(account, index: int | None = None) -> str:
+def _channel_block(
+    account,
+    index: int | None = None,
+    *,
+    include_added: bool = False,
+    include_email: bool = False,
+) -> str:
     gateway = account.new_api_gateway or "O1"
     labels = [part.strip() for part in gateway.split("+") if part.strip()] or ["O1"]
     grant = credit_grant_usd(account)
@@ -427,6 +451,10 @@ def _channel_block(account, index: int | None = None) -> str:
         extra = " · paused"
     prefix = f"<b>{index}.</b> " if index is not None else ""
     lines = [f"{prefix}<code>{title}</code> · {html.escape(gateway)}{extra}"]
+    if include_email:
+        email = (getattr(account, "email", None) or "").strip()
+        if email:
+            lines.append(f"Email: {html.escape(email)}")
     if "O1" in labels:
         lines.append(f"O1 spend: {_money(float(account.new_api_cost_o1_usd or 0))}")
     if "O2" in labels:
@@ -435,20 +463,45 @@ def _channel_block(account, index: int | None = None) -> str:
     lines.append(f"Azure grant: {_money(grant) if grant else '—'}")
     if percent is not None:
         lines.append(f"{_bar(percent)}  {percent:.1f}%")
+    if include_added:
+        added = _added_stamp(account)
+        if added:
+            lines.append(f"Added: {_format_added(added)}")
     return "\n".join(lines)
 
 
-def _person_card(tag: str, accounts, *, include_projected: bool = True) -> str:
+def _person_card(
+    tag: str,
+    accounts,
+    *,
+    include_projected: bool = True,
+    include_email: bool = False,
+    include_added: bool = False,
+) -> str:
     rows = _sort_accounts(accounts)
     spend = sum(_spend(account) for account in rows)
     count = len(rows)
-    title = f"👤 <b>{html.escape(tag)}</b> · {count} channel{'s' if count != 1 else ''}"
+    channels = f"{count} channel{'s' if count != 1 else ''}"
+    title = f"👤 <b>{html.escape(tag)}</b> · {channels}"
+    stamps = [_added_stamp(account) for account in rows] if include_added else []
+    stamps = [stamp for stamp in stamps if stamp]
+    per_channel_added = len({_format_added(stamp) for stamp in stamps}) > 1
+    if stamps:
+        title = f"{title}\nAdded: {_format_added(min(stamps))}"
     header = (
         f"💰 Projected income: <b>{_money(_projected(spend))}</b>\n{title}"
         if include_projected
         else title
     )
-    blocks = [_channel_block(account, index) for index, account in enumerate(rows, start=1)]
+    blocks = [
+        _channel_block(
+            account,
+            index,
+            include_added=per_channel_added,
+            include_email=include_email,
+        )
+        for index, account in enumerate(rows, start=1)
+    ]
     return "\n\n".join([header, *blocks])
 
 
@@ -514,6 +567,7 @@ def _people_caption(kind: str, total: int, page: int = 0, query: str = "") -> st
 async def _cmd_people(query: str, page: int = 0) -> tuple[str, dict | None]:
     async with SessionLocal() as session:
         accounts = await AccountRepository(session).list_all()
+        await _stamp_emails(session, accounts)
     groups = _people_groups(accounts)
     if not groups:
         return "No people to show yet.", None
@@ -526,7 +580,7 @@ async def _cmd_people(query: str, page: int = 0) -> tuple[str, dict | None]:
             return f"No person matching “{html.escape(query)}”.", None
         if len(matches) == 1:
             tag, rows = groups[matches[0]]
-            return _person_card(tag, rows), None
+            return _person_card(tag, rows, include_email=True, include_added=True), None
     shown = len(matches) if matches is not None else len(groups)
     return (
         f"{_people_caption('who', shown, page, query)}",
@@ -869,8 +923,13 @@ async def _process_callback(callback: dict) -> None:
         try:
             async with SessionLocal() as session:
                 accounts = await AccountRepository(session).list_all()
+                await _stamp_emails(session, accounts)
             found = _group_by_token(_people_groups(accounts), raw_id)
-            text = _person_card(*found) if found else "That person is no longer in the list."
+            text = (
+                _person_card(*found, include_email=True, include_added=True)
+                if found
+                else "That person is no longer in the list."
+            )
             await _replace_message(chat_id, message_id, text)
         except Exception:
             logger.warning("Bot people callback failed: %s", data, exc_info=True)
