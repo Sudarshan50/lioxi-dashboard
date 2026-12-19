@@ -83,9 +83,10 @@ def plan_named(catalog: list[dict], usages: Any, name: str, existing: dict | Non
     return plan
 
 
-def choose_stack(snapshots: list[tuple[str, list[dict], Any]]) -> StackChoice:
-    """Pick a region and model list. `snapshots` are (region, catalog, usages)."""
+def stack_attempts(snapshots: list[tuple[str, list[dict], Any]]) -> list[StackChoice]:
+    """GPT first, then FW-Kimi-K3, then Kimi-K3.1-Pro. Each Kimi model uses the first region that has it."""
     by_region = {region: (catalog, usages) for region, catalog, usages in snapshots}
+    attempts: list[StackChoice] = []
     for region in REGION_ORDER:
         pair = by_region.get(region)
         if pair is None:
@@ -93,7 +94,8 @@ def choose_stack(snapshots: list[tuple[str, list[dict], Any]]) -> StackChoice:
         catalog, usages = pair
         plans = [plan_named(catalog, usages, name) for name in PORTAL_GPT_MODELS]
         if plans and all(plan.get("available") for plan in plans):
-            return StackChoice("gpt", region, PORTAL_GPT_MODELS, f"Full GPT quota in {region}.")
+            attempts.append(StackChoice("gpt", region, PORTAL_GPT_MODELS, f"Full GPT quota in {region}."))
+            break
     for name in KIMI_FALLBACK:
         for region in REGION_ORDER:
             pair = by_region.get(region)
@@ -102,10 +104,39 @@ def choose_stack(snapshots: list[tuple[str, list[dict], Any]]) -> StackChoice:
             catalog, usages = pair
             plan = plan_named(catalog, usages, name)
             if plan.get("available"):
-                return StackChoice("kimi", region, (name,), f"{name} quota in {region}.")
-    return StackChoice(
-        "none",
-        "",
-        (),
-        "No region has the full GPT stack, FW-Kimi-K3, or Kimi-K3.1-Pro quota.",
-    )
+                attempts.append(StackChoice("kimi", region, (name,), f"{name} quota in {region}."))
+                break
+    return attempts
+
+
+def prefer_incubation_region(
+    snapshots: list[tuple[str, list[dict], Any]],
+    attempts: list[StackChoice],
+    region: str | None,
+) -> list[StackChoice]:
+    """Keep an incubating resource when that region can take the same stack."""
+    wanted = (region or "").replace(" ", "").lower()
+    if not wanted or not attempts:
+        return attempts
+    by_region = {name: (catalog, usages) for name, catalog, usages in snapshots}
+    pair = by_region.get(wanted)
+    if pair is None:
+        return attempts
+    catalog, usages = pair
+    preferred: list[StackChoice] = []
+    first = attempts[0]
+    if first.kind == "gpt":
+        plans = [plan_named(catalog, usages, name) for name in PORTAL_GPT_MODELS]
+        if plans and all(plan.get("available") for plan in plans):
+            preferred.append(StackChoice("gpt", wanted, PORTAL_GPT_MODELS, f"Full GPT quota in {wanted}."))
+    elif first.kind == "kimi" and first.models:
+        plan = plan_named(catalog, usages, first.models[0])
+        if plan.get("available"):
+            preferred.append(StackChoice("kimi", wanted, first.models, f"{first.models[0]} quota in {wanted}."))
+    seen = {(item.kind, item.region, item.models) for item in preferred}
+    for choice in attempts:
+        key = (choice.kind, choice.region, choice.models)
+        if key not in seen:
+            preferred.append(choice)
+            seen.add(key)
+    return preferred

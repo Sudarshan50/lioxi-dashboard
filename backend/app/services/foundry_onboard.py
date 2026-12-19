@@ -21,14 +21,14 @@ from app.repositories.account_repository import AccountRepository
 from app.services.foundry_catalog import (
     KIMI_FALLBACK,
     OFFERED_MODELS,
-    PORTAL_GPT_MODELS,
     REGION_ORDER,
     StackChoice,
-    choose_stack,
     plan_named,
+    prefer_incubation_region,
+    stack_attempts,
 )
 from app.services.foundry_store import replace_summaries
-from app.services.gpt_catalog import GPT_DEPLOY_API_VERSION, GPT_MODELS_API_VERSION, GPT_USAGES_API_VERSION, rates_from_deployment
+from app.services.gpt_catalog import GPT_MODELS_API_VERSION, GPT_USAGES_API_VERSION, rates_from_deployment
 from app.services.gpt_deploy_service import (
     _arm_client,
     _credentials,
@@ -41,6 +41,7 @@ from app.services.owner_tag import apply_owner_to_account, parse_owner_tag
 from app.services.service_principal_store import persist_service_principals
 
 logger = logging.getLogger(__name__)
+_raise_lock = asyncio.Lock()
 
 ACCOUNT_API = "2023-05-01"
 CHAT_GPT = "2025-04-01-preview"
@@ -86,6 +87,7 @@ def _index_deployments(items: list[dict]) -> dict[str, dict]:
 
 async def _snapshots(arm: AzureArmClient, creds: ProviderCredentials, subscription_id: str) -> list[tuple[str, list, Any]]:
     snapshots = []
+    failed = False
     for region in REGION_ORDER:
         base = f"/subscriptions/{subscription_id}/providers/Microsoft.CognitiveServices/locations/{region}"
         try:
@@ -95,8 +97,11 @@ async def _snapshots(arm: AzureArmClient, creds: ProviderCredentials, subscripti
             )
         except AzureApiError as exc:
             logger.info("Catalog skipped for %s %s: %s", subscription_id, region, _short(exc))
+            failed = True
             continue
         snapshots.append((region, catalog, usages))
+    if failed:
+        raise FoundryOnboardError("Could not read Azure quota for this subscription.")
     return snapshots
 
 
@@ -215,21 +220,6 @@ def _stack_block(rows: list[dict], models: tuple[str, ...]) -> str | None:
         "",
     )
     return detail or f"These models did not answer a chat ping: {', '.join(missing)}."
-
-
-def _intended_models(rows: list[dict], choice: StackChoice) -> tuple[str, ...]:
-    """Keep a stack that already started. A partial GPT deploy must not fall through to Kimi."""
-    def live(name: str) -> bool:
-        return any(item.get("model_name") == name and item.get("state") == "succeeded" for item in rows)
-
-    if any(live(name) for name in PORTAL_GPT_MODELS):
-        return PORTAL_GPT_MODELS
-    for name in KIMI_FALLBACK:
-        if live(name):
-            return (name,)
-    if choice.kind == "none":
-        return ()
-    return choice.models
 
 
 def _retry_should_replace(previous_state: str | None, new_state: str) -> bool:
@@ -478,86 +468,66 @@ async def _ensure_provisioned(
     await _remember_endpoint(session, account, endpoint)
 
 
-async def _resume_foundry_account(
+async def _account_for_choice(
     session: AsyncSession,
-    account: ProviderAccount,
     row: SpSubmitRequest,
     secret: str,
+    arm: AzureArmClient,
+    creds: ProviderCredentials,
+    choice: StackChoice,
 ) -> ProviderAccount:
-    if secret and not account.client_secret_encrypted:
-        from app.core.crypto import get_secret_box
+    """Reuse the submit's Foundry resource when it is already in this region. Otherwise open one there."""
+    account = await _matching_account(session, row)
+    location = ((account.location if account else "") or "").replace(" ", "").lower()
+    if account is not None and location == choice.region:
+        if secret and not account.client_secret_encrypted:
+            from app.core.crypto import get_secret_box
 
-        account.client_secret_encrypted = get_secret_box().encrypt(secret)
-        await AccountRepository(session).save(account)
-    creds = _credentials(account)
-    arm = _arm_client()
-    await _ensure_provisioned(session, account, arm, creds)
-    key = await _list_key(arm, creds, account.resource_id)
-    await _store_key_and_attach(session, account, key, account.owner_tag)
-    rows = await summarize_account(account, ping=True, api_key=key)
-    location = (account.location or "").replace(" ", "").lower()
-    local = [item for item in await _snapshots(arm, creds, row.subscription_id or "") if item[0] == location]
-    choice = choose_stack(local)
-    intended = _intended_models(rows, choice)
-    if not intended:
-        raise FoundryOnboardError(choice.reason)
-    missing = tuple(
-        name
-        for name in intended
-        if not any(item.get("model_name") == name and item.get("state") == "succeeded" for item in rows)
+            account.client_secret_encrypted = get_secret_box().encrypt(secret)
+            await AccountRepository(session).save(account)
+        await _ensure_provisioned(session, account, arm, creds)
+        return account
+    group = await _pick_group(arm, creds, row.subscription_id or "", choice.region)
+    resource_name, resource_id = await _create_resource(
+        arm, creds, row.subscription_id or "", group, choice.region
     )
-    if missing:
-        deployed = await _deploy_choice(account, StackChoice(choice.kind or "gpt", location, missing, ""))
-        merged = {item["model_name"]: item for item in rows}
-        for item in deployed:
-            merged[item["model_name"]] = item
-        rows = list(merged.values())
-    for item in rows:
-        if item.get("model_name") in intended and item.get("state") == "succeeded" and not item.get("ping_ok"):
+    if account is None:
+        account = await _open_foundry_account(
+            session,
+            row,
+            secret,
+            resource_name,
+            group,
+            f"https://{resource_name}.cognitiveservices.azure.com/",
+            choice.region,
+        )
+    else:
+        account.resource_name = resource_name
+        account.resource_group = group
+        account.resource_id = resource_id
+        account.location = choice.region
+        account.endpoint = f"https://{resource_name}.cognitiveservices.azure.com/"
+        await AccountRepository(session).save(account)
+    endpoint = await _wait_resource(arm, creds, resource_id, resource_name)
+    await _remember_endpoint(session, account, endpoint)
+    return account
+
+
+async def _deploy_stack(
+    session: AsyncSession,
+    account: ProviderAccount,
+    choice: StackChoice,
+) -> None:
+    deployed = await _deploy_choice(account, choice)
+    key = await _list_key(_arm_client(), _credentials(account), account.resource_id)
+    for item in deployed:
+        if item.get("state") == "succeeded":
             item["ping_ok"] = await _ping(
                 account.endpoint,
                 key,
                 item["model_name"],
                 _is_kimi(item["model_name"], item.get("model_format")),
             ) == "ok"
-    await save_summary(session, account.id, rows)
-    block = _stack_block(rows, intended)
-    if block:
-        raise FoundryOnboardError(block)
-    await _persist_submit(session, row, account, secret)
-    return account
-
-
-async def onboard_submission(session: AsyncSession, row: SpSubmitRequest, secret: str) -> ProviderAccount:
-    """Deploy the best stack, then create the portal account for this pending submit."""
-    existing = await _matching_account(session, row)
-    if existing is not None:
-        return await _resume_foundry_account(session, existing, row, secret)
-    creds = ProviderCredentials(row.tenant_id or "", row.client_id or "", secret, row.subscription_id or "")
-    arm = _arm_client()
-    choice = choose_stack(await _snapshots(arm, creds, row.subscription_id or ""))
-    if choice.kind == "none":
-        raise FoundryOnboardError(choice.reason)
-    group = await _pick_group(arm, creds, row.subscription_id or "", choice.region)
-    resource_name, resource_id = await _create_resource(
-        arm, creds, row.subscription_id or "", group, choice.region
-    )
-    account = await _open_foundry_account(
-        session,
-        row,
-        secret,
-        resource_name,
-        group,
-        f"https://{resource_name}.cognitiveservices.azure.com/",
-        choice.region,
-    )
-    endpoint = await _wait_resource(arm, creds, resource_id, resource_name)
-    await _remember_endpoint(session, account, endpoint)
-    deployed = await _deploy_choice(account, choice)
-    key = await _list_key(arm, creds, account.resource_id)
-    for item in deployed:
-        if item.get("state") == "succeeded":
-            item["ping_ok"] = await _ping(account.endpoint, key, item["model_name"], _is_kimi(item["model_name"], item.get("model_format"))) == "ok"
     await _store_key_and_attach(session, account, key, account.owner_tag)
     offered = await summarize_account(account, ping=False)
     merged = {item["model_name"]: item for item in offered}
@@ -567,8 +537,70 @@ async def onboard_submission(session: AsyncSession, row: SpSubmitRequest, secret
     block = _stack_block(deployed, choice.models)
     if block:
         raise FoundryOnboardError(block)
-    await _persist_submit(session, row, account, secret)
-    return account
+
+
+async def onboard_submission(session: AsyncSession, row: SpSubmitRequest, secret: str) -> ProviderAccount:
+    """Deploy GPT first. If that stack does not finish, try Kimi K3 and then Kimi K3.1 Pro."""
+    creds = ProviderCredentials(row.tenant_id or "", row.client_id or "", secret, row.subscription_id or "")
+    arm = _arm_client()
+    snapshots = await _snapshots(arm, creds, row.subscription_id or "")
+    if not snapshots:
+        raise FoundryOnboardError("Could not read Azure quota for this subscription.")
+    attempts = stack_attempts(snapshots)
+    current = await _matching_account(session, row)
+    if current is not None and current.incubation:
+        attempts = prefer_incubation_region(snapshots, attempts, current.location)
+    if not attempts:
+        raise FoundryOnboardError("No region has the full GPT stack, FW-Kimi-K3, or Kimi-K3.1-Pro quota.")
+    reasons: list[str] = []
+    for choice in attempts:
+        account = None
+        previous = None
+        held = await _matching_account(session, row)
+        if (
+            held is not None
+            and held.incubation
+            and (held.location or "").replace(" ", "").lower() != choice.region
+        ):
+            previous = {
+                "resource_name": held.resource_name,
+                "resource_group": held.resource_group,
+                "resource_id": held.resource_id,
+                "location": held.location,
+                "endpoint": held.endpoint,
+                "openai_api_key_encrypted": held.openai_api_key_encrypted,
+            }
+        try:
+            account = await _account_for_choice(session, row, secret, arm, creds, choice)
+            await _deploy_stack(session, account, choice)
+        except Exception as exc:
+            if previous is not None and held is not None:
+                held.resource_name = previous["resource_name"]
+                held.resource_group = previous["resource_group"]
+                held.resource_id = previous["resource_id"]
+                held.location = previous["location"]
+                held.endpoint = previous["endpoint"]
+                held.openai_api_key_encrypted = previous["openai_api_key_encrypted"]
+                await attach_stored_key(session, held)
+                await AccountRepository(session).save(held)
+                try:
+                    from app.services.openai_key_store import decrypt_openai_api_key
+
+                    restored_key = decrypt_openai_api_key(held) or ""
+                    restored = await summarize_account(held, ping=True, api_key=restored_key)
+                    await save_summary(session, held.id, restored)
+                except Exception:
+                    logger.exception("Could not restore the incubation summary for %s", held.name)
+            if not isinstance(exc, FoundryOnboardError):
+                raise
+            reason = str(exc)
+            reasons.append(f"{choice.reason} {reason}".strip())
+            if _quota_must_stop(reason):
+                raise FoundryOnboardError(reason) from exc
+            continue
+        await _persist_submit(session, row, account, secret)
+        return account
+    raise FoundryOnboardError(" ".join(reasons) or "Deploy failed.")
 
 
 async def _open_foundry_account(
@@ -777,13 +809,22 @@ async def retry_failed(session: AsyncSession, account: ProviderAccount) -> list[
     return saved
 
 
-async def raise_watched_accounts(session: AsyncSession) -> dict[str, int]:
+async def raise_watched_accounts(session: AsyncSession, account_ids: set[int] | None = None) -> dict[str, int]:
     """Raise TPM/RPM on accounts explicitly watched from Notifications."""
+    async with _raise_lock:
+        return await _raise_watched_accounts(session, account_ids)
+
+
+async def _raise_watched_accounts(session: AsyncSession, account_ids: set[int] | None = None) -> dict[str, int]:
     from app.services.gpt_deploy_service import _catalog_and_usage
     from app.services.notification_log import KIND_TPM_UPGRADE, add_log, prune
     from app.services.service_principal_store import emails_by_subscription
 
-    accounts = [row for row in await AccountRepository(session).list_all() if row.quota_watch and not row.blocked]
+    accounts = [
+        row
+        for row in await AccountRepository(session).list_all()
+        if row.quota_watch and not row.blocked and (account_ids is None or row.id in account_ids)
+    ]
     emails = await emails_by_subscription(session)
     upgraded = 0
     failed = 0
