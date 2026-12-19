@@ -22,6 +22,12 @@ from app.services.alert_service import (
 )
 from app.services.bootstrap import ensure_admin_seeded
 from app.services.owner_tag import apply_owner_tags
+from app.services.incubation_service import (
+    INCUBATION_JOB_ID,
+    INCUBATION_QUOTA_JOB_ID,
+    run_incubation_quota_watch,
+    run_incubation_talk,
+)
 from app.services.sync_scheduler import AZURE_JOB_ID, NEWAPI_JOB_ID, bind_scheduler
 from app.services.telegram_bot import setup_telegram_webhook
 
@@ -75,6 +81,24 @@ async def lifespan(app: FastAPI):
         minutes=azure_minutes,
         next_run_time=datetime.now() + timedelta(minutes=5),
         id=AZURE_JOB_ID,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        run_incubation_talk,
+        "interval",
+        minutes=3,
+        next_run_time=datetime.now(),
+        id=INCUBATION_JOB_ID,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        run_incubation_quota_watch,
+        "interval",
+        minutes=2,
+        next_run_time=datetime.now(),
+        id=INCUBATION_QUOTA_JOB_ID,
         max_instances=1,
         coalesce=True,
     )

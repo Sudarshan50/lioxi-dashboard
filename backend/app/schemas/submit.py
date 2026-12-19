@@ -1,5 +1,4 @@
 from datetime import datetime
-from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -61,11 +60,11 @@ class PendingRequestPublic(BaseModel):
     error_message: str | None = None
     error_kind: str | None = None
     created_at: datetime | None = None
-    updated_at: datetime | None = None
     approved_at: datetime | None = None
-    rejected_at: datetime | None = None
     authorized_by: str | None = None
     can_retry_deploy: bool = False
+    incubation_starting: bool = False
+    deploy_attempts: list[dict] = []
     credits_limit: float | None = None
     credits_remaining: float | None = None
     credits_used: float | None = None
@@ -76,6 +75,8 @@ class PendingRequestPublic(BaseModel):
     credits_error: str | None = None
     grant_usd: float | None = None
     grant_tier: str | None = None
+    incubation: bool = False
+    can_start_incubation: bool = False
 
 
 class PendingGrantSummary(BaseModel):

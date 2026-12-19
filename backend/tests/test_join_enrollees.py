@@ -93,6 +93,31 @@ class AutoRetryGate(unittest.TestCase):
                 )
             )
         )
+        self.assertTrue(
+            _row_can_auto_retry(
+                SimpleNamespace(
+                    status="pending_approval",
+                    error_kind="deploy",
+                    client_secret_encrypted="x",
+                    client_id="id",
+                    subscription_id="sub",
+                    tenant_id="tid",
+                    auto_retry_count=1,
+                )
+            )
+        )
+        self.assertFalse(
+            _row_can_auto_retry(
+                SimpleNamespace(
+                    status="pending_approval",
+                    error_kind=None,
+                    client_secret_encrypted="x",
+                    client_id="id",
+                    subscription_id="sub",
+                    tenant_id="tid",
+                )
+            )
+        )
         self.assertFalse(
             _row_can_auto_retry(
                 SimpleNamespace(

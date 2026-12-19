@@ -149,6 +149,17 @@ export function useRetryFoundry() {
   });
 }
 
+export function useIncubationTalk() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (accountId: number) =>
+      (await apiClient.post<{ ok: boolean; model_name?: string | null; detail?: string }>(`/api/accounts/${accountId}/incubation-talk`)).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+  });
+}
+
 export function useSetQuotaWatch() {
   const queryClient = useQueryClient();
   return useMutation({

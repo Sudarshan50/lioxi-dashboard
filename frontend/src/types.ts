@@ -67,6 +67,7 @@ export interface Account {
   has_api_key?: boolean;
   email?: string | null;
   quota_watch?: boolean;
+  incubation?: boolean;
   has_foundry?: boolean;
   foundry_models?: FoundryModel[];
   created_at: string;
@@ -554,11 +555,10 @@ export interface PendingSubmitRequest {
   error_message?: string | null;
   error_kind?: string | null;
   created_at?: string | null;
-  updated_at?: string | null;
-  approved_at?: string | null;
-  rejected_at?: string | null;
   authorized_by?: string | null;
   can_retry_deploy?: boolean;
+  incubation_starting?: boolean;
+  deploy_attempts?: { at?: string | null; reason?: string | null; by?: string | null; kind?: string | null }[];
   credits_limit?: number | null;
   credits_remaining?: number | null;
   credits_used?: number | null;
@@ -569,6 +569,8 @@ export interface PendingSubmitRequest {
   credits_error?: string | null;
   grant_usd?: number | null;
   grant_tier?: "1k" | "10k" | "other" | null;
+  incubation?: boolean;
+  can_start_incubation?: boolean;
 }
 
 export interface PendingGrantSummary {

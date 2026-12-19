@@ -1,21 +1,36 @@
 import { Bell } from "lucide-react";
 
 import Badge from "@/components/ui/Badge";
+import Button from "@/components/ui/Button";
 import GroupBadge from "@/components/ui/GroupBadge";
 import Card from "@/components/ui/Card";
 import EmptyState from "@/components/ui/EmptyState";
 import Spinner from "@/components/ui/Spinner";
-import { useAccounts, useSetQuotaWatch } from "@/hooks/useAccounts";
+import { useAccounts, useIncubationTalk, useSetQuotaWatch } from "@/hooks/useAccounts";
+import { usePortalReadOnly } from "@/context/ArchiveContext";
 import { useNotifications } from "@/hooks/useNotifications";
 import { formatRelative } from "@/lib/format";
-import { toastError } from "@/lib/toast";
+import { toastError, toastSuccess } from "@/lib/toast";
 import { Account } from "@/types";
+
+function noticeTone(kind: string, status: string): "success" | "error" | "warning" | "info" {
+  if (status !== "ok") return "error";
+  if (kind === "quota_upgrade") return "warning";
+  return "success";
+}
+
+function noticeLabel(kind: string, status: string): string {
+  if (status !== "ok") return "failed";
+  if (kind === "quota_upgrade") return "quota upgraded";
+  return "upgraded";
+}
 
 export default function NotificationsPage() {
   const feed = useNotifications();
   const accounts = useAccounts();
   const items = feed.data?.items ?? [];
   const watched = (accounts.data ?? []).filter((account) => account.has_foundry);
+  const incubating = (accounts.data ?? []).filter((account) => account.incubation);
 
   return (
     <div className="space-y-6">
@@ -42,6 +57,25 @@ export default function NotificationsPage() {
           </div>
         )}
       </Card>
+      <Card className="space-y-3">
+        <div>
+          <p className="text-sm font-medium text-gray-100">Incubation chat</p>
+          <p className="text-xs text-gray-500">
+            These accounts keep a basic model talking so Azure can see usage. Invoke chat to send one call now. Quota upgrades are checked every 2 minutes and logged below.
+          </p>
+        </div>
+        {accounts.isLoading ? (
+          <Spinner />
+        ) : incubating.length === 0 ? (
+          <p className="text-sm text-gray-500">No accounts are under incubation.</p>
+        ) : (
+          <div className="space-y-2">
+            {incubating.map((account) => (
+              <IncubationRow key={account.id} account={account} />
+            ))}
+          </div>
+        )}
+      </Card>
       {feed.isLoading ? (
         <div className="flex justify-center py-16">
           <Spinner />
@@ -61,7 +95,7 @@ export default function NotificationsPage() {
                   <p className="truncate font-medium text-gray-100">{row.email || "No email"}</p>
                   {row.owner_tag && <Badge tone="info">{row.owner_tag}</Badge>}
                   <GroupBadge channel={row.new_api_name} />
-                  <Badge tone={row.status === "ok" ? "success" : "error"}>{row.status === "ok" ? "upgraded" : "failed"}</Badge>
+                  <Badge tone={noticeTone(row.kind, row.status)}>{noticeLabel(row.kind, row.status)}</Badge>
                 </div>
                 <p className="text-sm text-gray-300">{row.detail}</p>
                 <p className="truncate text-xs text-gray-500">
@@ -78,7 +112,46 @@ export default function NotificationsPage() {
   );
 }
 
+function IncubationRow({ account }: { account: Account }) {
+  const readOnly = usePortalReadOnly();
+  const talk = useIncubationTalk();
+
+  async function invoke() {
+    try {
+      const result = await talk.mutateAsync(account.id);
+      toastSuccess(result.detail || `Invoked ${result.model_name || "the incubation model"}.`);
+    } catch (err: any) {
+      toastError(err?.response?.data?.detail ?? "Could not invoke the incubation model.");
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="truncate text-sm font-medium text-gray-100">{account.name}</p>
+          {account.owner_tag && <Badge tone="info">{account.owner_tag}</Badge>}
+          <Badge tone="warning">Incubation</Badge>
+        </div>
+        <p className="truncate text-xs text-gray-500">{account.email || account.resource_name || "—"}</p>
+      </div>
+      {!readOnly && (
+        <Button
+          variant="secondary"
+          className="shrink-0 px-3 py-1.5 text-xs"
+          disabled={talk.isPending}
+          isLoading={talk.isPending}
+          onClick={() => void invoke()}
+        >
+          Invoke chat
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function WatchRow({ account }: { account: Account }) {
+  const readOnly = usePortalReadOnly();
   const watch = useSetQuotaWatch();
   const enabled = Boolean(account.quota_watch);
 
@@ -96,22 +169,25 @@ function WatchRow({ account }: { account: Account }) {
         <div className="flex flex-wrap items-center gap-2">
           <p className="truncate text-sm font-medium text-gray-100">{account.name}</p>
           {account.owner_tag && <Badge tone="info">{account.owner_tag}</Badge>}
+          {account.incubation && <Badge tone="warning">Incubation</Badge>}
         </div>
         <p className="truncate text-xs text-gray-500">{account.email || account.resource_name || "—"}</p>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-label={`Watch ${account.name}`}
-        aria-checked={enabled}
-        disabled={watch.isPending}
-        onClick={() => void toggle()}
-        className="shrink-0 rounded-full p-0.5"
-      >
-        <span className={`relative block h-5 w-9 overflow-hidden rounded-full transition-colors ${enabled ? "bg-accent" : "bg-white/15"}`}>
-          <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${enabled ? "translate-x-4" : ""}`} />
-        </span>
-      </button>
+      {!readOnly && (
+        <button
+          type="button"
+          role="switch"
+          aria-label={`Watch ${account.name}`}
+          aria-checked={enabled}
+          disabled={watch.isPending}
+          onClick={() => void toggle()}
+          className="shrink-0 rounded-full p-0.5"
+        >
+          <span className={`relative block h-5 w-9 overflow-hidden rounded-full transition-colors ${enabled ? "bg-accent" : "bg-white/15"}`}>
+            <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${enabled ? "translate-x-4" : ""}`} />
+          </span>
+        </button>
+      )}
     </div>
   );
 }

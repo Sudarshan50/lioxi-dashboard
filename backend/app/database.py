@@ -61,6 +61,8 @@ _ACCOUNT_EXTRA_COLUMNS = (
     ("openai_api_key_encrypted", "TEXT"),
     ("group_tag", "VARCHAR(8) NOT NULL DEFAULT 'sb'"),
     ("quota_watch", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("incubation", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("quota_snapshot", "TEXT"),
 )
 
 
@@ -86,6 +88,7 @@ _SUBMIT_EXTRA_COLUMNS = (
     ("credits_error", "TEXT"),
     ("group_tag", "VARCHAR(8) NOT NULL DEFAULT 'sb'"),
     ("authorized_by", "VARCHAR(32)"),
+    ("deploy_attempts", "TEXT"),
 )
 
 

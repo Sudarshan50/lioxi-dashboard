@@ -230,7 +230,94 @@ def public_snapshot(row: SpSubmitRequest, message: str | None = None) -> SubmitS
     )
 
 
+def parse_deploy_attempts(raw: str | None) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    attempts: list[dict[str, Any]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        reason = str(item.get("reason") or "").strip()
+        if not reason:
+            continue
+        attempts.append(
+            {
+                "at": item.get("at"),
+                "reason": reason[:800],
+                "by": item.get("by"),
+                "kind": item.get("kind"),
+            }
+        )
+    return attempts
+
+
+def record_deploy_attempt(row: SpSubmitRequest, reason: str, authorized_by: str | None = None) -> None:
+    attempts = parse_deploy_attempts(getattr(row, "deploy_attempts", None))
+    attempts.append(
+        {
+            "at": _utcnow().isoformat(),
+            "reason": scrub_az_text(reason)[:800] or "Deploy failed.",
+            "by": authorized_by or getattr(row, "authorized_by", None),
+        }
+    )
+    row.deploy_attempts = json.dumps(attempts)
+    row.error_kind = ERROR_KIND_DEPLOY
+    row.error_message = attempts[-1]["reason"]
+
+
+def record_incubation_attempt(row: SpSubmitRequest, reason: str) -> None:
+    """Keep an incubation failure on the same try list the pending card opens."""
+    attempts = parse_deploy_attempts(getattr(row, "deploy_attempts", None))
+    text = (reason or "Incubation failed.").strip()[:800] or "Incubation failed."
+    if not text.lower().startswith("incubation"):
+        text = f"Incubation: {text}"
+    now = _utcnow().isoformat()
+    if attempts and attempts[-1].get("reason") == text and attempts[-1].get("kind") == "incubation":
+        attempts[-1]["at"] = now
+    else:
+        attempts.append({"at": now, "reason": text, "by": "incubation", "kind": "incubation"})
+    row.deploy_attempts = json.dumps(attempts)
+    row.error_message = text
+
+
+async def restore_deploy_failures_to_pending(db: AsyncSession) -> int:
+    """A failed model deploy stays in the pending list, with the earlier try kept."""
+    rows = (
+        await db.execute(
+            select(SpSubmitRequest).where(
+                SpSubmitRequest.status == STATUS_FAILED,
+                SpSubmitRequest.error_kind == ERROR_KIND_DEPLOY,
+            )
+        )
+    ).scalars()
+    changed = 0
+    for row in rows:
+        attempts = parse_deploy_attempts(getattr(row, "deploy_attempts", None))
+        if not attempts and row.error_message:
+            stamp = row.updated_at or row.created_at or _utcnow()
+            attempts = [
+                {
+                    "at": stamp.isoformat() if isinstance(stamp, datetime) else str(stamp),
+                    "reason": row.error_message[:800],
+                    "by": row.authorized_by,
+                }
+            ]
+            row.deploy_attempts = json.dumps(attempts)
+        row.status = STATUS_PENDING
+        changed += 1
+    if changed:
+        await db.commit()
+    return changed
+
+
 def pending_public(row: SpSubmitRequest) -> PendingRequestPublic:
+    attempts = parse_deploy_attempts(getattr(row, "deploy_attempts", None))
     return PendingRequestPublic(
         id=row.id,
         status=row.status,
@@ -245,10 +332,9 @@ def pending_public(row: SpSubmitRequest) -> PendingRequestPublic:
         error_message=row.error_message,
         error_kind=row.error_kind,
         created_at=row.created_at,
-        updated_at=row.updated_at,
         approved_at=row.approved_at,
-        rejected_at=row.rejected_at,
         authorized_by=getattr(row, "authorized_by", None),
+        deploy_attempts=attempts,
         **public_grant_fields(row),
         can_retry_deploy=bool(
             row.client_secret_encrypted
@@ -1225,6 +1311,7 @@ async def list_pending(db: AsyncSession) -> list[SpSubmitRequest]:
             await db.execute(select(SpSubmitRequest).order_by(SpSubmitRequest.created_at.desc()))
         ).scalars()
         return list(rows)
+    await restore_deploy_failures_to_pending(db)
     await expire_stale(db)
     cutoff = _utcnow() - timedelta(days=2)
     rows = (
@@ -1361,6 +1448,10 @@ async def reject_request(db: AsyncSession, request_id: int) -> tuple[int, str | 
         raise SubmitError("Unknown pending request.")
     if row.status not in _DECLINABLE_STATUSES:
         raise SubmitError("This request cannot be declined.")
+    from app.services.incubation_service import drop_incubating_portal_account, incubation_start_active
+
+    if incubation_start_active(row.id):
+        raise SubmitError("Incubation is starting for this submit. Wait for it to finish.")
     deleted_id = row.id
     subscription_id = row.subscription_id
     session_id = row.session_id
@@ -1369,6 +1460,9 @@ async def reject_request(db: AsyncSession, request_id: int) -> tuple[int, str | 
     leftover_error = (await _delete_leftover_stacks([row])).get(row.id) if _should_clean_azure(row) else None
     if _leftover_blocks_decline(row, leftover_error):
         raise SubmitError(_leftover_block_message(leftover_error or ""))
+    if incubation_start_active(row.id):
+        raise SubmitError("Incubation is starting for this submit. Wait for it to finish.")
+    await drop_incubating_portal_account(db, row)
     await _discard_declined_row(db, row)
     await db.commit()
     await _publish(session_id, _DECLINE_NOTICE)
@@ -1409,6 +1503,11 @@ async def reject_many(
             if wanted is not None:
                 skipped.append((row.id, "This request cannot be declined."))
             continue
+        from app.services.incubation_service import incubation_start_active
+
+        if incubation_start_active(row.id):
+            skipped.append((row.id, "Incubation is starting for this submit. Wait for it to finish."))
+            continue
         candidates.append(row)
     for row in candidates:
         await abort_approve_work(row.id)
@@ -1416,11 +1515,17 @@ async def reject_many(
     leftover_errors = await _delete_leftover_stacks([row for row in candidates if _should_clean_azure(row)])
     declined: list[int] = []
     notify: list[str] = []
+    from app.services.incubation_service import drop_incubating_portal_account, incubation_start_active
+
     for row in candidates:
         leftover_error = leftover_errors.get(row.id)
         if _leftover_blocks_decline(row, leftover_error):
             skipped.append((row.id, _leftover_block_message(leftover_error or "")))
             continue
+        if incubation_start_active(row.id):
+            skipped.append((row.id, "Incubation is starting for this submit. Wait for it to finish."))
+            continue
+        await drop_incubating_portal_account(db, row)
         deleted_id, _subscription_id, session_id = await _discard_declined_row(db, row)
         declined.append(deleted_id)
         notify.append(session_id)
@@ -1451,7 +1556,9 @@ def _permanent_deploy_block(message: str | None) -> bool:
 
 
 def _row_can_auto_retry(row: SpSubmitRequest | None) -> bool:
-    if row is None or row.status != STATUS_FAILED or row.error_kind != ERROR_KIND_DEPLOY:
+    if row is None or row.error_kind != ERROR_KIND_DEPLOY:
+        return False
+    if row.status not in {STATUS_FAILED, STATUS_PENDING}:
         return False
     if _permanent_deploy_block(getattr(row, "error_message", None)):
         return False
@@ -1464,7 +1571,8 @@ def _can_approve_row(row: SpSubmitRequest, *, retry: bool) -> str | None:
     if row.status == STATUS_APPROVING or _approve_has_work(row.id):
         return "This submission is already being approved."
     if retry:
-        if row.status != STATUS_FAILED or row.error_kind != ERROR_KIND_DEPLOY:
+        retryable = row.error_kind == ERROR_KIND_DEPLOY and row.status in {STATUS_FAILED, STATUS_PENDING}
+        if not retryable:
             return "This failure cannot be retried with Retry deploy. Ask them to join again."
     elif row.status != STATUS_PENDING:
         return "Only pending submissions can be approved."
@@ -1488,6 +1596,10 @@ async def enqueue_approve(
     ).scalar_one_or_none()
     if row is None:
         raise SubmitError("Unknown pending request.")
+    from app.services.incubation_service import incubation_start_active
+
+    if incubation_start_active(row.id):
+        raise SubmitError("Incubation is starting for this submit. Wait for it to finish.")
     problem = _can_approve_row(row, retry=retry or row.status == STATUS_FAILED)
     if problem:
         raise SubmitError(problem)
@@ -1498,6 +1610,8 @@ async def enqueue_approve(
     else:
         row.auto_retry_count = 0
     priority, weight = await resolve_routing(db, new_api_priority, new_api_weight)
+    if incubation_start_active(row.id):
+        raise SubmitError("Incubation is starting for this submit. Wait for it to finish.")
     row.status = STATUS_APPROVING
     row.authorized_by = authorized_by
     row.error_message = None
@@ -1529,7 +1643,7 @@ async def enqueue_approve_many(
         if only_group is not None and normalize_group(row.group_tag) != only_group:
             continue
         if retry:
-            if row.status != STATUS_FAILED or row.error_kind != ERROR_KIND_DEPLOY:
+            if row.error_kind != ERROR_KIND_DEPLOY or row.status not in {STATUS_FAILED, STATUS_PENDING}:
                 if wanted is not None:
                     skipped.append((row.id, "This failure cannot be retried with Retry deploy."))
                 continue
@@ -1636,25 +1750,17 @@ async def _run_approve_job(
                 except asyncio.CancelledError:
                     current = await get_request_by_id(db, request_id)
                     if current is not None and current.status == STATUS_APPROVING:
-                        await apply_submit_failure(
-                            db,
-                            current,
-                            "Deploy was cancelled.",
-                            keep_network=True,
-                            error_kind=ERROR_KIND_DEPLOY,
-                        )
+                        current.status = STATUS_PENDING
+                        record_deploy_attempt(current, "Deploy was cancelled.", current.authorized_by)
+                        await db.commit()
                     raise
                 except Exception:
                     logger.exception("Approve job failed request=%s", request_id)
                     current = await get_request_by_id(db, request_id)
                     if current is not None and current.status == STATUS_APPROVING:
-                        await apply_submit_failure(
-                            db,
-                            current,
-                            "Deploy failed on the server.",
-                            keep_network=True,
-                            error_kind=ERROR_KIND_DEPLOY,
-                        )
+                        current.status = STATUS_PENDING
+                        record_deploy_attempt(current, "Deploy failed on the server.", current.authorized_by)
+                        await db.commit()
     finally:
         asyncio.create_task(_maybe_auto_retry_after_job(request_id))
 
@@ -1754,53 +1860,38 @@ async def execute_approve(
         await db.refresh(row)
         if approve_aborted(request_id) or row.status != STATUS_APPROVING:
             raise SubmitError("This submission is no longer being approved.") from exc
-        row.status = STATUS_FAILED
-        row.error_kind = ERROR_KIND_DEPLOY
-        row.error_message = scrub_az_text(str(exc))[:800]
+        row.status = STATUS_PENDING
+        record_deploy_attempt(row, str(exc), authorized_by)
         await db.commit()
         return []
 
     await db.refresh(row)
     if approve_aborted(request_id) or row.status != STATUS_APPROVING:
         return results
-    ok = bool(results and results[0].ok)
-    if ok:
-        results = await _ensure_approve_newapi(db, payload, results, new_api_priority, new_api_weight)
-        ok = bool(results and results[0].ok)
-    notice = None
-    if ok:
-        await persist_service_principals(db, [payload], elevated_access=True)
-        await db.refresh(row)
-        if approve_aborted(request_id) or row.status != STATUS_APPROVING:
-            return results
-        row.status = STATUS_APPROVED
-        row.approved_at = _utcnow()
-        row.authorized_by = authorized_by
-        row.error_message = None
-        row.error_kind = None
-        _wipe_secret(row)
-        result = results[0]
-        notice = (
-            (row.person_associated or "").strip() or (result.owner_tag or "").strip() or "Unknown",
-            (result.name or row.name or "").strip() or "account",
-            authorized_by,
-            normalize_group(row.group_tag),
-        )
-    else:
-        row.status = STATUS_FAILED
-        row.approved_at = None
-        detail = (results[0].error if results else None) or "Deploy failed."
-        row.error_kind = ERROR_KIND_DEPLOY
-        mod = load_deploy_module()
-        humanize = getattr(mod, "humanize_kimi_deploy_error", None)
-        if callable(humanize):
-            detail = humanize(detail)
-        row.error_message = scrub_az_text(detail)[:800]
+    results = await _ensure_approve_newapi(db, payload, results, new_api_priority, new_api_weight)
+    await persist_service_principals(db, [payload], elevated_access=True)
+    await db.refresh(row)
+    if approve_aborted(request_id) or row.status != STATUS_APPROVING:
+        return results
+    row.status = STATUS_APPROVED
+    row.approved_at = _utcnow()
+    row.authorized_by = authorized_by
+    row.error_message = None
+    row.error_kind = None
+    row.deploy_attempts = None
+    account.incubation = False
+    _wipe_secret(row)
+    result = results[0]
+    notice = (
+        (row.person_associated or "").strip() or (result.owner_tag or "").strip() or "Unknown",
+        (result.name or row.name or "").strip() or "account",
+        authorized_by,
+        normalize_group(row.group_tag),
+    )
     await db.commit()
-    if notice:
-        from app.services.telegram_service import schedule_k3_deployed_notice
+    from app.services.telegram_service import schedule_k3_deployed_notice
 
-        schedule_k3_deployed_notice(*notice)
+    schedule_k3_deployed_notice(*notice)
     return results
 
 

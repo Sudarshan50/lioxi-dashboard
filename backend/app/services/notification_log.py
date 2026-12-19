@@ -7,6 +7,7 @@ from app.models.sync_notification import SyncNotification
 
 KEEP = 500
 KIND_TPM_UPGRADE = "tpm_upgrade"
+KIND_QUOTA_UPGRADE = "quota_upgrade"
 
 
 async def add_log(
@@ -47,7 +48,12 @@ async def prune(session: AsyncSession, keep: int = KEEP) -> None:
     ).scalar_one_or_none()
     if cutoff is None:
         return
-    await session.execute(delete(SyncNotification).where(SyncNotification.id <= cutoff))
+    await session.execute(
+        delete(SyncNotification).where(
+            SyncNotification.id <= cutoff,
+            SyncNotification.archive_label.is_(None),
+        )
+    )
 
 
 async def list_logs(session: AsyncSession, limit: int = 100) -> tuple[list[SyncNotification], int]:

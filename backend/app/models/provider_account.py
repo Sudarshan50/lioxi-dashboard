@@ -68,6 +68,9 @@ class ProviderAccount(Base, TimestampMixin):
     blocked: Mapped[bool] = mapped_column(default=False, server_default="false")
     # When true, Azure sync raises this account's Foundry TPM/RPM if quota grows.
     quota_watch: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # Small accounts kept on a basic model while they wait for a quota upgrade.
+    incubation: Mapped[bool] = mapped_column(default=False, server_default="false")
+    quota_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     # Null is the live portal. A label such as FM-Sept-Dec is viewable past data.
     archive_label: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None, index=True)
 

@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, Copy, KeyRound } from "lucide-react";
+import { Check, ChevronLeft, Copy } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import JoinNameField from "@/components/join/JoinNameField";
@@ -33,6 +33,8 @@ import {
 import { SubmitSessionSnapshot, SubmitSubscription } from "@/types";
 
 type Step = "gate" | "welcome" | "signin" | "subscription" | "name" | "working" | "done";
+
+const ACCOUNT_SAVED = "Account saved.";
 
 async function copyText(value: string): Promise<boolean> {
   const text = value.trim();
@@ -145,7 +147,7 @@ export default function JoinPage() {
   const [namesLoading, setNamesLoading] = useState(() => Boolean(sessionStorage.getItem(JOIN_PASSWORD_KEY)));
   const [namesError, setNamesError] = useState<string | null>(null);
   const [namesTick, setNamesTick] = useState(0);
-  const [doneMessage, setDoneMessage] = useState("Submitted. An admin will deploy Kimi K3.");
+  const [doneMessage, setDoneMessage] = useState(ACCOUNT_SAVED);
   const [phaseMessage, setPhaseMessage] = useState("Working…");
   const [roleProgress, setRoleProgress] = useState<JoinProgressValue | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,10 +163,10 @@ export default function JoinPage() {
   // Preview the account label this choice produces, so it is not blind. Uses
   // the same precedence as the backend: picked name, then sign-in email.
   const groupHint = useMemo(() => {
-    if (!isVcs(group)) return "Default. Your account is named Lioxi-<your name>.";
+    if (!isVcs(group)) return "Default. Your account is named SB-AI-<your name>.";
     const picked = joinPickerName(person);
     const derived = joinAccountName(group, snapshot?.account_holder, "", picked);
-    if (!derived) return "Your account is named after you, not Lioxi.";
+    if (!derived) return "Your account is named after you, not SB-AI.";
     return picked
       ? `Your account is named ${derived}.`
       : `Your account is named ${derived}, from your Azure sign-in email.`;
@@ -253,9 +255,7 @@ export default function JoinPage() {
               status: settled.snap.status,
               message:
                 settled.snap.message ||
-                (settled.snap.status === "pending_approval"
-                  ? "Submitted. An admin will deploy Kimi K3."
-                  : "Submitted. Kimi K3 deploy is starting automatically."),
+                ACCOUNT_SAVED,
             });
             return;
           }
@@ -307,9 +307,7 @@ export default function JoinPage() {
     } else if (isSubmitComplete(current.status)) {
       setDoneMessage(
         current.message ||
-          (current.status === "pending_approval"
-            ? "Submitted. An admin will deploy Kimi K3."
-            : "Submitted. Kimi K3 deploy is starting automatically.")
+          ACCOUNT_SAVED
       );
       setStep("done");
     } else if (current.status === "creating_sp") {
@@ -398,9 +396,7 @@ export default function JoinPage() {
     if (kind === "done") {
       setDoneMessage(
         String(event.message || "").trim() ||
-          (event.status === "pending_approval"
-            ? "Submitted. An admin will deploy Kimi K3."
-            : "Submitted. Kimi K3 deploy is starting automatically.")
+          ACCOUNT_SAVED
       );
       clearJoinSession();
       setStep("done");
@@ -552,9 +548,7 @@ export default function JoinPage() {
           status: snap.status,
           message:
             snap.message ||
-            (snap.status === "pending_approval"
-              ? "Submitted. An admin will deploy Kimi K3."
-              : "Submitted. Kimi K3 deploy is starting automatically."),
+            ACCOUNT_SAVED,
         });
         return;
       }
@@ -575,9 +569,7 @@ export default function JoinPage() {
             status: settled.snap.status,
             message:
               settled.snap.message ||
-              (settled.snap.status === "pending_approval"
-                ? "Submitted. An admin will deploy Kimi K3."
-                : "Submitted. Kimi K3 deploy is starting automatically."),
+              ACCOUNT_SAVED,
           });
           return;
         }
@@ -598,14 +590,15 @@ export default function JoinPage() {
 
   return (
     <div className="app-aurora flex min-h-screen items-center justify-center bg-surface px-4 py-10">
-      <Card className="w-full max-w-md animate-fade-up">
+      <Card className="w-full max-w-md animate-fade-up border-white/10 px-6 py-8 shadow-glow sm:px-8">
         <div className="mb-5 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-gradient text-white shadow-glow-sm">
-            <KeyRound size={20} />
-          </div>
-          <h1 className="gradient-title text-xl font-semibold">Join Kimi K3</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            {step === "gate" ? "This page is password protected." : "Sign in with Azure. An admin deploys Kimi K3 after you submit."}
+          <img src="/sb-ai-icon.svg" alt="" className="mx-auto mb-4 h-14 w-14 rounded-2xl shadow-glow" />
+          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-teal-200/80">Join</p>
+          <h1 className="gradient-title mt-2 text-3xl font-semibold tracking-tight">SB-AI</h1>
+          <p className="mt-2 text-sm text-gray-400">
+            {step === "gate"
+              ? "This page is password protected."
+              : "Sign in with Azure, then choose the subscription and name."}
           </p>
         </div>
         {step !== "gate" && (
@@ -614,7 +607,7 @@ export default function JoinPage() {
             <li
               key={label}
               className={
-                index + 1 <= stepIndex ? "rounded-full bg-accent/20 py-1 text-indigo-200" : "rounded-full bg-white/[0.04] py-1"
+                index + 1 <= stepIndex ? "rounded-full bg-accent/20 py-1 text-teal-200" : "rounded-full bg-white/[0.04] py-1"
               }
             >
               {label}
@@ -666,7 +659,7 @@ export default function JoinPage() {
                   href={uri}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-center text-xs text-indigo-300 hover:text-indigo-200"
+                  className="text-center text-xs text-teal-300 hover:text-teal-200"
                 >
                   Open Microsoft device login
                 </a>
@@ -767,7 +760,7 @@ export default function JoinPage() {
                 }
                 className="w-full"
               >
-                Submit for deploy
+                Save account
               </Button>
               <Button type="button" variant="secondary" onClick={backToSubscription} disabled={busy} className="w-full">
                 <ChevronLeft size={16} />

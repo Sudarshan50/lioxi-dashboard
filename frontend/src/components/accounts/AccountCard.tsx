@@ -667,6 +667,11 @@ export default function AccountCard({
                     Foundry
                   </Badge>
                 )}
+                {account.incubation && (
+                  <Badge tone="warning" className="shrink-0" title="Basic model is running while this account waits for a quota upgrade">
+                    Incubation
+                  </Badge>
+                )}
                 <GroupBadge group={account.group_tag} channel={account.new_api_name} />
                 {focusedChannel?.role === "gpt" && (
                   <Badge tone="info" className="shrink-0">

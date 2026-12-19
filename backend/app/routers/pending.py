@@ -16,10 +16,19 @@ from app.schemas.submit import (
     PendingListResponse,
 )
 from app.services.pending_grants import refresh_pending_grants, stored_pending_grants, summarize_pending_public
+from app.services.incubation_service import (
+    IncubationError,
+    attach_pending_incubation,
+    incubation_account_for_submit,
+    remember_incubation_error,
+    start_incubation_for_submit,
+    talk_account,
+)
 from app.services.submit_service import (
     SubmitError,
     enqueue_approve,
     enqueue_approve_many,
+    get_request_by_id,
     list_pending,
     pending_public,
     reject_many,
@@ -33,6 +42,7 @@ router = APIRouter(prefix="/api/pending", tags=["pending"], dependencies=[Depend
 async def pending_list(db: AsyncSession = Depends(get_db)) -> PendingListResponse:
     rows = await list_pending(db)
     public = [pending_public(row) for row in rows]
+    await attach_pending_incubation(db, public, rows)
     return PendingListResponse(
         requests=public,
         pending_count=sum(1 for row in public if row.status == "pending_approval"),
@@ -117,3 +127,36 @@ async def pending_approve(
     except SubmitError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return PendingApproveAccepted(ok=True, request_id=row.id, status=row.status)
+
+
+@router.post("/{request_id}/incubation")
+async def pending_start_incubation(request_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    row = await get_request_by_id(db, request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Pending request not found.")
+    try:
+        return await start_incubation_for_submit(db, row)
+    except IncubationError as exc:
+        await remember_incubation_error(db, row, str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        detail = str(exc)[:400] or "Incubation failed."
+        await remember_incubation_error(db, row, detail)
+        raise HTTPException(status_code=400, detail=detail) from exc
+
+
+@router.post("/{request_id}/incubation-talk")
+async def pending_incubation_talk(request_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    row = await get_request_by_id(db, request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Pending request not found.")
+    account = await incubation_account_for_submit(db, row.subscription_id, row.client_id)
+    if account is None:
+        detail = "This pending account is not under incubation."
+        await remember_incubation_error(db, row, detail)
+        raise HTTPException(status_code=400, detail=detail)
+    result = await talk_account(db, account)
+    if not result["ok"]:
+        await remember_incubation_error(db, row, str(result.get("detail") or "Incubation chat failed."))
+        raise HTTPException(status_code=400, detail=result["detail"])
+    return result

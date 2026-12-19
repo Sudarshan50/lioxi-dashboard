@@ -11,6 +11,7 @@ import Card from "@/components/ui/Card";
 import EmptyState from "@/components/ui/EmptyState";
 import Spinner from "@/components/ui/Spinner";
 import PendingGrantsModal from "@/components/pending/PendingGrantsModal";
+import Modal from "@/components/ui/Modal";
 import { GROUP_SB, GROUP_VCS, JoinGroup, groupCounts, groupLabel, matchesGroup } from "@/lib/joinGroup";
 import { invalidateAfterDeploy, useKimiDeployDefaults, useSaveKimiDeployDefaults } from "@/hooks/useKimiDeploy";
 import apiClient from "@/lib/apiClient";
@@ -56,12 +57,24 @@ function SubmitCard({
   declining,
   onDecline,
   onApprove,
+  onInvoke,
+  invoking,
+  onStartIncubation,
+  startingIncubation,
+  showAttempts,
+  onAttemptsClosed,
 }: {
   row: PendingSubmitRequest;
   busy: boolean;
   declining: boolean;
   onDecline: () => void;
   onApprove?: () => void;
+  onInvoke?: () => void;
+  invoking?: boolean;
+  onStartIncubation?: () => void;
+  startingIncubation?: boolean;
+  showAttempts?: boolean;
+  onAttemptsClosed?: () => void;
 }) {
   const readOnly = usePortalReadOnly();
   const failed = row.status === "failed";
@@ -76,7 +89,13 @@ function SubmitCard({
     row.status === "pending_approval" || row.status === "failed" || row.status === "creating_sp";
   const canApprove = !inFlight && !rolesFailed && Boolean(row.can_retry_deploy && onApprove);
   const badge = approvalBadge(row);
-  const approvedAt = row.approved_at || (row.status === "approved" ? row.updated_at : null);
+  const pendingSince = row.created_at || null;
+  const attempts = row.deploy_attempts ?? [];
+  const lastAttempt = attempts.length > 0 ? attempts[attempts.length - 1] : null;
+  const [attemptsOpen, setAttemptsOpen] = useState(false);
+  useEffect(() => {
+    if (showAttempts) setAttemptsOpen(true);
+  }, [showAttempts]);
   return (
     <Card className={`flex flex-col gap-4 ${inFlight ? "!border-accent/40 shadow-glow" : failed ? "!border-red-500/25" : ""}`}>
       <div className="flex items-start justify-between gap-3">
@@ -92,15 +111,21 @@ function SubmitCard({
             <Badge tone={badge.tone} className={inFlight ? "animate-pulse" : undefined}>
               {badge.label}
             </Badge>
+            {row.incubation && (
+              <Badge tone="warning" className="shrink-0" title="A basic model is running while this account waits for a quota upgrade">
+                Incubation
+              </Badge>
+            )}
           </div>
           <p className="mt-0.5 truncate text-xs text-gray-500">{row.account_holder || "No email"}</p>
         </div>
       </div>
       <dl className="grid grid-cols-1 gap-1 text-xs text-gray-400">
-        {approvedAt && (
-          <div className="truncate" title={formatDateTime(approvedAt)}>
-            <span className="text-gray-500">Approved · </span>
-            {formatRelative(approvedAt)}
+        {pendingSince && (
+          <div className="truncate" title={formatDateTime(pendingSince)}>
+            <span className="text-gray-500">Pending since · </span>
+            {formatDateTime(pendingSince)}
+            <span className="text-gray-500"> · {formatRelative(pendingSince)}</span>
           </div>
         )}
         <div className="truncate">
@@ -133,19 +158,50 @@ function SubmitCard({
           </div>
         )}
         {inFlight && <div className="text-teal-300">Running on the server. You can leave this page.</div>}
-        {row.error_message && (
+        {row.error_message && attempts.length === 0 && (
           <div className="whitespace-pre-wrap break-words rounded-lg border border-red-500/20 bg-red-500/10 px-2.5 py-2 text-red-300">
             {row.error_message}
           </div>
         )}
       </dl>
-      {!readOnly && (canDecline || canApprove) && (
+      {!readOnly && (canDecline || canApprove || (row.incubation && onInvoke) || (row.can_start_incubation && onStartIncubation)) && (
         <div className="flex flex-wrap justify-end gap-2">
+          {row.can_start_incubation && onStartIncubation && (
+            <Button
+              variant="secondary"
+              className="px-3 py-1.5 text-xs"
+              disabled={busy || startingIncubation}
+              isLoading={startingIncubation}
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Deploy a basic model and keep this account talking so Azure can see usage? The submit stays pending."
+                  )
+                ) {
+                  return;
+                }
+                onStartIncubation();
+              }}
+            >
+              Start incubation
+            </Button>
+          )}
+          {row.incubation && onInvoke && (
+            <Button
+              variant="secondary"
+              className="px-3 py-1.5 text-xs"
+              disabled={invoking}
+              isLoading={invoking}
+              onClick={onInvoke}
+            >
+              Invoke chat
+            </Button>
+          )}
           {canDecline && (
             <Button
               variant="danger"
               className="px-3 py-1.5 text-xs"
-              disabled={busy}
+              disabled={busy || startingIncubation}
               isLoading={declining}
               onClick={() => {
                 if (deployFailed) {
@@ -166,12 +222,45 @@ function SubmitCard({
             </Button>
           )}
           {canApprove && (
-            <Button className="px-3 py-1.5 text-xs" disabled={busy} onClick={onApprove}>
-              {row.status === "failed" ? "Retry deploy" : "Approve"}
+            <Button className="px-3 py-1.5 text-xs" disabled={busy || startingIncubation} onClick={onApprove}>
+              {row.status === "failed" || attempts.length > 0 ? "Try again" : "Approve"}
             </Button>
           )}
         </div>
       )}
+      {lastAttempt && (
+        <button
+          type="button"
+          onClick={() => setAttemptsOpen(true)}
+          className="mt-auto w-full rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-left text-xs text-amber-100"
+        >
+          <span className="text-amber-200/80">Tried · </span>
+          {lastAttempt.at ? formatDateTime(lastAttempt.at) : "unknown time"}
+          <span className="text-amber-200/80"> · </span>
+          <span className="break-words">{lastAttempt.reason || "Deploy did not finish."}</span>
+        </button>
+      )}
+      <Modal
+        title={`${row.name || row.person_associated || "Submission"} tries`}
+        isOpen={attemptsOpen}
+        onClose={() => {
+          setAttemptsOpen(false);
+          onAttemptsClosed?.();
+        }}
+      >
+        <div className="flex flex-col gap-3">
+          {attempts.map((attempt, index) => (
+            <div key={`${attempt.at || "try"}-${index}`} className="rounded-lg border border-white/[0.08] px-3 py-2 text-sm">
+              <p className="text-xs text-gray-500">
+                {attempt.kind === "incubation" || attempt.by === "incubation" ? "Incubation · " : ""}
+                {attempt.at ? `${formatDateTime(attempt.at)} · ${formatRelative(attempt.at)}` : "Time not stored"}
+                {attempt.by && attempt.by !== "incubation" ? ` · ${attempt.by}` : ""}
+              </p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-gray-200">{attempt.reason || "Deploy did not finish."}</p>
+            </div>
+          ))}
+        </div>
+      </Modal>
     </Card>
   );
 }
@@ -197,6 +286,80 @@ export default function PendingPage() {
   const [decliningAll, setDecliningAll] = useState(false);
   const [grantsOpen, setGrantsOpen] = useState(false);
   const [groupFilter, setGroupFilter] = useState<JoinGroup | null>(null);
+  const [attemptCard, setAttemptCard] = useState<number | null>(null);
+  async function showIncubationError(id: number, detail: string) {
+    toastError(detail);
+    await queryClient.invalidateQueries({ queryKey: ["pending-submits"] });
+    setAttemptCard(id);
+  }
+  const [startingIds, setStartingIds] = useState<number[]>([]);
+  const [invokingIds, setInvokingIds] = useState<number[]>([]);
+
+  function incubationDetail(exc: unknown, fallback: string) {
+    const detail = (exc as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+    return typeof detail === "string" ? detail : fallback;
+  }
+
+  async function invokeOne(id: number) {
+    setInvokingIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    try {
+      const data = (await apiClient.post<{ ok: boolean; model_name?: string | null; detail?: string }>(`/api/pending/${id}/incubation-talk`)).data;
+      toastSuccess(data.detail || `Invoked ${data.model_name || "the incubation model"}.`);
+    } catch (exc) {
+      await showIncubationError(id, incubationDetail(exc, "Could not invoke the incubation model."));
+    } finally {
+      setInvokingIds((ids) => ids.filter((item) => item !== id));
+    }
+  }
+
+  async function startOne(id: number, openOnError: boolean) {
+    setStartingIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    try {
+      const data = (
+        await apiClient.post<{ ok: boolean; detail?: string; model_name?: string | null; talk_ok?: boolean }>(
+          `/api/pending/${id}/incubation`,
+          undefined,
+          { timeout: 20 * 60 * 1000 }
+        )
+      ).data;
+      toastSuccess(data.detail || "Incubation started.");
+      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      if (data.talk_ok === false && openOnError) setAttemptCard(id);
+    } catch (exc) {
+      const detail = incubationDetail(exc, "Could not start incubation.");
+      if (openOnError) await showIncubationError(id, detail);
+      else {
+        toastError(detail);
+        await queryClient.invalidateQueries({ queryKey: ["pending-submits"] });
+      }
+    } finally {
+      setStartingIds((ids) => ids.filter((item) => item !== id));
+      void queryClient.invalidateQueries({ queryKey: ["pending-submits"] });
+    }
+  }
+
+  async function startIncubationMany(ids: number[]) {
+    if (ids.length === 0) return;
+    if (
+      !window.confirm(
+        ids.length === 1
+          ? "Deploy a basic model and keep this account talking so Azure can see usage? The submit stays pending."
+          : `Start incubation on ${ids.length} accounts at the same time? Each submit stays pending.`
+      )
+    ) {
+      return;
+    }
+    const queue = [...new Set(ids)];
+    setStartingIds((current) => [...new Set([...current, ...queue])]);
+    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const id = queue.shift();
+        if (id == null) return;
+        await startOne(id, ids.length === 1);
+      }
+    });
+    await Promise.all(workers);
+  }
 
   useEffect(() => {
     if (!defaults.data || seededDefaults.current) return;
@@ -273,23 +436,19 @@ export default function PendingPage() {
     }
   }
 
-  async function approveBatch(retry: boolean) {
+  async function approveBatch() {
     setSubmitting(true);
     try {
-      // Without the filter the server sweeps every pending row, deploying
-      // accounts the admin cannot see on screen.
       const result = await enqueuePendingApproveBatch({
-        retry,
+        retry: false,
         ...(groupFilter ? { group: groupFilter } : {}),
         ...routing,
       });
       if (result.started.length === 0) {
-        toastError(retry ? "Nothing to retry." : "Nothing to approve.");
+        toastError("Nothing to approve.");
       } else {
         toastSuccess(
-          retry
-            ? `Queued ${result.started.length} retry job${result.started.length === 1 ? "" : "s"} on the server.`
-            : `Queued ${result.started.length} deploy${result.started.length === 1 ? "" : "s"} on the server.`
+          `Queued ${result.started.length} deploy${result.started.length === 1 ? "" : "s"} on the server.`
         );
       }
       await refreshAfterQueue();
@@ -300,7 +459,6 @@ export default function PendingPage() {
     }
   }
 
-  // Either group can be auto-approving; the banner named only SB before.
   const autoApproveOn = [
     ...(ban.data?.auto_approve ? [GROUP_SB] : []),
     ...(ban.data?.auto_approve_vcs ? [GROUP_VCS] : []),
@@ -317,10 +475,6 @@ export default function PendingPage() {
     [rows]
   );
   const failedRows = useMemo(() => rows.filter((row) => row.status === "failed"), [rows]);
-  const retryable = useMemo(
-    () => failedRows.filter((row) => row.can_retry_deploy && row.error_kind === "deploy"),
-    [failedRows]
-  );
   const approvedRows = useMemo(() => rows.filter((row) => row.status === "approved"), [rows]);
   const grantSummary: PendingGrantSummary = list.data?.grant_summary ?? {
     total: waiting.length,
@@ -337,6 +491,7 @@ export default function PendingPage() {
   };
   const grantsLoaded = grantSummary.fetched > 0;
   const busy = submitting || reject.isPending || decliningAll;
+  const incubatable = useMemo(() => rows.filter((row) => row.can_start_incubation), [rows]);
   const empty =
     !list.isLoading && waiting.length === 0 && inflight.length === 0 && failedRows.length === 0 && approvedRows.length === 0;
 
@@ -386,8 +541,8 @@ export default function PendingPage() {
       <div>
         <h1 className="gradient-title text-2xl font-semibold tracking-tight">Pending</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Approve queues Kimi K3 on the server. You can leave this page. Retry deploy reuses the stored identity. Clear
-          leftover deletes the empty Azure stack so they can /join again.
+          Approve deploys the GPT stack first, then Kimi K3 or Kimi K3.1 Pro if GPT does not finish. A failed try stays
+          pending. You can leave this page.
         </p>
       </div>
       {autoApproveOn.length > 0 && (
@@ -481,16 +636,6 @@ export default function PendingPage() {
                   >
                     Decline all ({failedRows.length})
                   </Button>
-                  {retryable.length > 0 && (
-                    <Button
-                      className="px-3 py-1.5 text-xs"
-                      disabled={busy}
-                      isLoading={submitting}
-                      onClick={() => void approveBatch(true)}
-                    >
-                      Retry all ({retryable.length})
-                    </Button>
-                  )}
                 </div>
                 )}
               </div>
@@ -507,6 +652,12 @@ export default function PendingPage() {
                     declining={reject.isPending && reject.variables === row.id}
                     onDecline={() => reject.mutate(row.id)}
                     onApprove={row.can_retry_deploy ? () => void approve(row) : undefined}
+                    onInvoke={row.incubation ? () => void invokeOne(row.id) : undefined}
+                    invoking={invokingIds.includes(row.id)}
+                    onStartIncubation={row.can_start_incubation ? () => void startOne(row.id, true) : undefined}
+                    startingIncubation={startingIds.includes(row.id) || Boolean(row.incubation_starting)}
+                    showAttempts={attemptCard === row.id}
+                    onAttemptsClosed={() => setAttemptCard(null)}
                   />
                 ))}
               </div>
@@ -522,15 +673,30 @@ export default function PendingPage() {
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-gray-100">Ready to approve</h2>
               <Badge tone="info">{waiting.length}</Badge>
-              {!readOnly && waiting.length > 0 && (
-                <Button
-                  className="ml-auto px-3 py-1.5 text-xs"
-                  disabled={busy}
-                  isLoading={submitting}
-                  onClick={() => void approveBatch(false)}
-                >
-                  Approve all ({waiting.length})
-                </Button>
+              {!readOnly && (waiting.length > 0 || incubatable.length > 0) && (
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  {incubatable.length > 0 && (
+                    <Button
+                      variant="secondary"
+                      className="px-3 py-1.5 text-xs"
+                      disabled={incubatable.every((row) => startingIds.includes(row.id))}
+                      isLoading={incubatable.some((row) => startingIds.includes(row.id))}
+                      onClick={() => void startIncubationMany(incubatable.filter((row) => !startingIds.includes(row.id)).map((row) => row.id))}
+                    >
+                      Start incubation ({incubatable.length})
+                    </Button>
+                  )}
+                  {waiting.length > 0 && (
+                    <Button
+                      className="px-3 py-1.5 text-xs"
+                      disabled={busy || startingIds.length > 0 || rows.some((row) => row.incubation_starting)}
+                      isLoading={submitting}
+                      onClick={() => void approveBatch()}
+                    >
+                      Approve all ({waiting.length})
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
             {waiting.length > 0 && (
@@ -566,6 +732,12 @@ export default function PendingPage() {
                     busy={busy}
                     declining={reject.isPending && reject.variables === row.id}
                     onDecline={() => reject.mutate(row.id)}
+                    onInvoke={row.incubation ? () => void invokeOne(row.id) : undefined}
+                    invoking={invokingIds.includes(row.id)}
+                    onStartIncubation={row.can_start_incubation ? () => void startOne(row.id, true) : undefined}
+                    startingIncubation={startingIds.includes(row.id) || Boolean(row.incubation_starting)}
+                    showAttempts={attemptCard === row.id}
+                    onAttemptsClosed={() => setAttemptCard(null)}
                   />
                 ))}
                 {waiting.map((row) => (
@@ -576,6 +748,12 @@ export default function PendingPage() {
                     declining={reject.isPending && reject.variables === row.id}
                     onDecline={() => reject.mutate(row.id)}
                     onApprove={() => void approve(row)}
+                    onInvoke={row.incubation ? () => void invokeOne(row.id) : undefined}
+                    invoking={invokingIds.includes(row.id)}
+                    onStartIncubation={row.can_start_incubation ? () => void startOne(row.id, true) : undefined}
+                    startingIncubation={startingIds.includes(row.id) || Boolean(row.incubation_starting)}
+                    showAttempts={attemptCard === row.id}
+                    onAttemptsClosed={() => setAttemptCard(null)}
                   />
                 ))}
               </div>

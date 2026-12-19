@@ -143,6 +143,7 @@ class AccountResponse(BaseModel):
     has_api_key: bool = False
     email: str | None = None
     quota_watch: bool = False
+    incubation: bool = False
     has_foundry: bool = False
     foundry_models: list[FoundryModelResponse] = Field(default_factory=list)
 

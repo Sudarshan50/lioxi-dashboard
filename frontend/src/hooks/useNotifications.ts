@@ -9,5 +9,6 @@ export function useNotifications() {
   return useQuery({
     queryKey: NOTIFICATIONS_QUERY_KEY,
     queryFn: async () => (await apiClient.get<NotificationListResponse>("/api/notifications")).data,
+    refetchInterval: 5_000,
   });
 }

@@ -70,6 +70,7 @@ async def list_accounts(service: AccountService = Depends(_service), db: AsyncSe
         item.foundry_models = [FoundryModelResponse.model_validate(row) for row in summaries.get(account.id, [])]
         item.has_foundry = bool(item.foundry_models)
         item.quota_watch = bool(account.quota_watch)
+        item.incubation = bool(account.incubation)
         rows.append(item)
     return rows
 
@@ -153,6 +154,24 @@ async def retry_foundry_models(account_id: int, db: AsyncSession = Depends(get_d
     return [FoundryModelResponse.model_validate(row) for row in rows]
 
 
+@router.post("/{account_id}/incubation-talk")
+async def incubation_talk(account_id: int, db: AsyncSession = Depends(get_db)):
+    from app.services.incubation_service import talk_account
+
+    account = await AccountRepository(db).get(account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    if not account.incubation:
+        raise HTTPException(status_code=400, detail="This account is not under incubation.")
+    result = await talk_account(db, account)
+    if not result["ok"]:
+        from app.services.incubation_service import remember_incubation_error_for_account
+
+        await remember_incubation_error_for_account(db, account, str(result.get("detail") or "Incubation chat failed."))
+        raise HTTPException(status_code=400, detail=result["detail"])
+    return result
+
+
 @router.post("/{account_id}/quota-watch", response_model=AccountResponse)
 async def set_quota_watch(account_id: int, payload: QuotaWatchRequest, db: AsyncSession = Depends(get_db)):
     from app.services.foundry_store import list_for_accounts
@@ -169,6 +188,7 @@ async def set_quota_watch(account_id: int, payload: QuotaWatchRequest, db: Async
     ]
     item.has_foundry = bool(item.foundry_models)
     item.quota_watch = payload.enabled
+    item.incubation = bool(account.incubation)
     return item
 
 
