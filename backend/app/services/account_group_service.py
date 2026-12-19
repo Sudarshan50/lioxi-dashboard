@@ -27,7 +27,6 @@ class AccountGroupService:
         self._account_repository = account_repository
 
     async def list_groups(self) -> list[dict]:
-        await self.ensure_grant_groups()
         groups = await self._group_repository.list_all()
         if not groups:
             return []
@@ -55,29 +54,6 @@ class AccountGroupService:
     async def delete_group(self, group_id: int) -> None:
         group = await self._get_or_raise(group_id)
         await self._group_repository.delete(group)
-
-    async def ensure_grant_groups(self) -> None:
-        await self.ensure_1k_group()
-        await self.ensure_10k_group()
-
-    async def ensure_1k_group(self) -> dict:
-        """Keep the 1k Accounts group in sync with every ~$1,000 grant."""
-        return await self._ensure_auto_group(ONE_K_GROUP_NAME, is_1k_account)
-
-    async def ensure_10k_group(self) -> dict:
-        """Keep the 10k Accounts group in sync with every ~$10,000 grant."""
-        return await self._ensure_auto_group(TEN_K_GROUP_NAME, is_10k_account)
-
-    async def _ensure_auto_group(self, name: str, matches) -> dict:
-        accounts = await self._account_repository.list_all()
-        member_ids = [account.id for account in accounts if matches(account)]
-        group = await self._group_repository.get_by_name(name)
-        if group is None:
-            group = await self._group_repository.create(AccountGroup(name=name))
-        current = set(await self._group_repository.member_account_ids(group.id))
-        if current != set(member_ids):
-            await self._group_repository.set_members(group.id, member_ids)
-        return await self._get_serialized(group.id)
 
     async def member_account_ids(self, group_id: int) -> list[int]:
         await self._get_or_raise(group_id)
