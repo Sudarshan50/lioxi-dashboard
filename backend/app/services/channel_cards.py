@@ -7,6 +7,7 @@ combined total in new_api_service.
 import logging
 
 from app.config import get_settings
+from app.services.gpt_catalog import GPT_61_CHANNEL_PREFIX, GPT_61_CHANNEL_TAG, GPT_CHANNEL_PREFIX, GPT_CHANNEL_TAG
 from app.services.new_api_service import (
     _channel_id,
     _channel_status,
@@ -22,7 +23,9 @@ logger = logging.getLogger(__name__)
 def _is_gpt_channel(channel: dict) -> bool:
     tag = str(channel.get("tag") or "").strip().lower()
     name = str(channel.get("name") or "").lower()
-    return tag == "gpt-astra" or name.startswith("gpt-astra-proxy")
+    return tag in {GPT_CHANNEL_TAG, GPT_61_CHANNEL_TAG} or name.startswith(GPT_CHANNEL_PREFIX) or name.startswith(
+        GPT_61_CHANNEL_PREFIX
+    )
 
 
 def cards_for_channels(channels: list[dict], gateway_label: str, unit: float) -> dict[str, list[dict]]:

@@ -39,7 +39,11 @@ class ModelService:
     async def list_models(self) -> list[dict]:
         models = await self._model_repository.list_all()
         account_names = await self._account_name_lookup()
-        return [self._serialize(model, account_names) for model in models]
+        return [
+            self._serialize(model, account_names)
+            for model in models
+            if model.provider_account_id in account_names
+        ]
 
     async def create_model(self, payload: ModelCreateRequest) -> dict:
         existing = await self._model_repository.find_by_account_and_deployment(

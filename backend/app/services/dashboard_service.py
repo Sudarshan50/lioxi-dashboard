@@ -427,36 +427,36 @@ class DashboardService:
         gateway: str | None = None,
         owner: str | None = None,
         join_group: str | None = None,
-    ) -> list[int] | None:
-        """A group filter takes precedence over a single-account filter since
-        picking a group implies "every account in it", which a lone account_id
-        can't express. Owner, gateway and join-group filters intersect with
-        that scope.
+    ) -> list[int]:
+        """Accounts in the current portal period, narrowed by the request filters.
+
+        A group filter takes precedence over a single-account filter. Owner,
+        gateway and join-group filters intersect with that scope. An empty
+        match is [-1] so usage queries do not fall through to every row.
         """
-        ids: list[int] | None = None
+        accounts = await self._account_repository.list_all()
+        visible = {account.id for account in accounts}
         if group_id is not None:
-            ids = await self._account_group_repository.member_account_ids(group_id)
+            ids = [i for i in await self._account_group_repository.member_account_ids(group_id) if i in visible]
         elif account_id is not None:
-            ids = [account_id]
-        if owner or gateway or join_group:
-            accounts = await self._account_repository.list_all()
-            if join_group:
-                wanted = normalize_group(join_group)
-                join_ids = {
-                    a.id for a in accounts if normalize_group(getattr(a, "group_tag", None)) == wanted
-                }
-                ids = [i for i in ids if i in join_ids] if ids is not None else sorted(join_ids)
-            if owner:
-                if owner == UNTAGGED:
-                    owner_ids = {a.id for a in accounts if not (a.owner_tag or "").strip()}
-                else:
-                    owner_ids = {a.id for a in accounts if (a.owner_tag or "") == owner}
-                ids = [i for i in ids if i in owner_ids] if ids is not None else sorted(owner_ids)
-            if gateway:
-                gateway_ids = {a.id for a in accounts if _in_gateway_scope(a.new_api_gateway, gateway)}
-                ids = [i for i in ids if i in gateway_ids] if ids is not None else sorted(gateway_ids)
-            if not ids:
-                ids = [-1]
+            ids = [account_id] if account_id in visible else []
+        else:
+            ids = sorted(visible)
+        if join_group:
+            wanted = normalize_group(join_group)
+            join_ids = {a.id for a in accounts if normalize_group(getattr(a, "group_tag", None)) == wanted}
+            ids = [i for i in ids if i in join_ids]
+        if owner:
+            if owner == UNTAGGED:
+                owner_ids = {a.id for a in accounts if not (a.owner_tag or "").strip()}
+            else:
+                owner_ids = {a.id for a in accounts if (a.owner_tag or "") == owner}
+            ids = [i for i in ids if i in owner_ids]
+        if gateway:
+            gateway_ids = {a.id for a in accounts if _in_gateway_scope(a.new_api_gateway, gateway)}
+            ids = [i for i in ids if i in gateway_ids]
+        if not ids:
+            return [-1]
         return ids
 
     @staticmethod

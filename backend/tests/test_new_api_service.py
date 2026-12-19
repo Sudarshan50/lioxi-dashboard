@@ -206,6 +206,24 @@ class ChannelCards(unittest.TestCase):
         self.assertAlmostEqual(cards[1]["spend_usd"], 17)
         self.assertAlmostEqual(cards[0]["spend_usd"] + cards[1]["spend_usd"], 5017)
 
+    def test_sol_proxy_is_a_gpt_card(self):
+        cards = cards_for_channels(
+            [
+                {
+                    "id": 12,
+                    "name": "gpt-61-sol-proxy0",
+                    "tag": "gpt-61-sol",
+                    "base_url": "https://res-a.openai.azure.com",
+                    "status": 1,
+                    "used_quota": 500_000,
+                }
+            ],
+            "O1",
+            500_000,
+        )["res-a"]
+        self.assertEqual(cards[0]["role"], "gpt")
+        self.assertEqual(cards[0]["name"], "gpt-61-sol-proxy0")
+
     def test_gpt_portal_spend_joins_the_same_channel_name(self):
         o1 = cards_for_channels(
             [
