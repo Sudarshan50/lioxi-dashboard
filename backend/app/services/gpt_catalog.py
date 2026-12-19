@@ -213,6 +213,8 @@ def plan_model(
         if sku_name not in PREFERRED_SKUS:
             continue
         usage_name = str(sku.get("usageName") or "")
+        if "finetune" in usage_name.lower():
+            continue
         usage = usage_map.get(usage_name)
         if usage is None:
             continue

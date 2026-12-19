@@ -94,6 +94,23 @@ class GptCatalogTests(unittest.TestCase):
         self.assertEqual(plan["tpm"], 1_000_000)
         self.assertEqual(plan["rpm"], 1000)
 
+    def test_ignores_finetune_quota_when_planning_inference(self):
+        model = _model("gpt-4.1-mini")
+        model["skus"].append(
+            {
+                "name": "GlobalStandard",
+                "usageName": "OpenAI.GlobalStandard.gpt-4.1-mini-finetune",
+                "capacity": {"maximum": 10000000},
+                "rateLimits": [{"key": "request", "renewalPeriod": 60, "count": 1}, {"key": "token", "renewalPeriod": 60, "count": 1000}],
+            }
+        )
+        usages = _usages("gpt-4.1-mini", global_limit=200, zone_limit=0)
+        usages.append({"name": {"value": "OpenAI.GlobalStandard.gpt-4.1-mini-finetune"}, "limit": 500, "currentValue": 0})
+        plan = plan_model(model, usages, {"sku": "GlobalStandard", "capacity": 10})
+        self.assertEqual(plan["usage_name"], "OpenAI.GlobalStandard.gpt-4.1-mini")
+        self.assertEqual(plan["capacity"], 200)
+        self.assertEqual(plan["quota_limit"], 200)
+
     def test_10k_uses_the_larger_quota_pool_at_max_tpm(self):
         plan = plan_model(_model("gpt-6.1-sol"), _usages("gpt-6.1-sol", global_limit=10000, zone_limit=3333))
         self.assertEqual(plan["sku"], "GlobalStandard")
