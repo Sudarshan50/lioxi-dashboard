@@ -90,6 +90,8 @@ services:
     volumes:
       - ./secrets/telegram-webhook.crt:/etc/nginx/certs/telegram-webhook.crt:ro
       - ./secrets/telegram-webhook.key:/etc/nginx/certs/telegram-webhook.key:ro
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /home/ec2-user/new-api/certbot/conf:/etc/letsencrypt:ro
 
 volumes:
   portal_db_data:
