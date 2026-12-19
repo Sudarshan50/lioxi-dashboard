@@ -61,7 +61,7 @@ export default function GroupFormModal({ isOpen, onClose, group }: GroupFormModa
   return (
     <Modal title={isEditing ? "Edit group" : "Create account group"} isOpen={isOpen} onClose={onClose} widthClassName="max-w-lg">
       <div className="flex flex-col gap-4">
-        <Input label="Group name" placeholder="e.g. Team Lioxi" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        <Input label="Group name" placeholder="e.g. Team SB-AI" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
 
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-medium text-gray-400">Accounts in this group</label>

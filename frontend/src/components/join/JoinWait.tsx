@@ -61,7 +61,7 @@ export default function JoinWait({ label }: { label: string }) {
         {MOTES.map((mote) => (
           <span
             key={`${mote.top}-${mote.left}`}
-            className={`join-wait-mote absolute rounded-full bg-indigo-100/90 shadow-[0_0_8px_rgba(199,210,254,0.8)] ${mote.size}`}
+            className={`join-wait-mote absolute rounded-full bg-teal-100/90 shadow-[0_0_8px_rgba(153,246,228,0.8)] ${mote.size}`}
             style={{ top: mote.top, left: mote.left, animationDelay: mote.delay }}
           />
         ))}
@@ -79,7 +79,7 @@ export default function JoinWait({ label }: { label: string }) {
           {label}
         </p>
         <div className="relative h-[2px] w-36 overflow-hidden rounded-full bg-white/[0.08]">
-          <span className="join-wait-sweep absolute inset-y-0 w-2/3 bg-gradient-to-r from-transparent via-indigo-100 to-transparent" />
+          <span className="join-wait-sweep absolute inset-y-0 w-2/3 bg-gradient-to-r from-transparent via-teal-100 to-transparent" />
         </div>
       </div>
     </div>

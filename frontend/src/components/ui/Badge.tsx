@@ -8,7 +8,7 @@ const toneClasses: Record<Tone, string> = {
   error: "bg-red-500/15 text-red-400 border-red-500/30",
   neutral: "bg-gray-500/15 text-gray-400 border-gray-500/30",
   warning: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-  info: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+  info: "bg-cyan-400/10 text-cyan-200 border-cyan-300/30",
 };
 
 export default function Badge({

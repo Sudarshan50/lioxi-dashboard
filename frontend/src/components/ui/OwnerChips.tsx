@@ -23,7 +23,7 @@ export default function OwnerChips({ owners, counts, untagged, value, onChange }
         className={clsx(
           "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
           selected
-            ? "border-violet-400/40 bg-violet-500/15 text-violet-200"
+            ? "border-accent/40 bg-accent/15 text-teal-100"
             : "border-white/[0.08] bg-black/20 text-gray-400 hover:border-white/[0.14] hover:text-gray-200"
         )}
       >

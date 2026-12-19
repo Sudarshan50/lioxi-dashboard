@@ -29,18 +29,20 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="app-aurora flex min-h-screen items-center justify-center bg-surface px-4">
-      <Card className="w-full max-w-sm animate-fade-up">
-        <div className="mb-6 text-center">
-          <img src="/lioxi-icon.png" alt="" className="mx-auto mb-4 h-12 w-12 rounded-2xl shadow-glow-sm" />
-          <h1 className="gradient-title text-xl font-semibold">Lioxi</h1>
-          <p className="mt-1 text-sm text-gray-500">Sign in to the command center</p>
+    <div className="app-aurora relative flex min-h-screen items-center justify-center overflow-hidden bg-surface px-4">
+      <div className="pointer-events-none absolute left-1/2 top-1/3 h-72 w-72 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent/20 blur-3xl" />
+      <Card className="relative w-full max-w-md animate-fade-up border-white/10 px-6 py-8 shadow-glow sm:px-8">
+        <div className="mb-8 text-center">
+          <img src="/sb-ai-icon.svg" alt="" className="mx-auto mb-5 h-16 w-16 rounded-2xl shadow-glow" />
+          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-teal-200/80">Command center</p>
+          <h1 className="gradient-title mt-2 text-3xl font-semibold tracking-tight">SB-AI</h1>
+          <p className="mt-2 text-sm text-gray-400">Sign in to the live portal</p>
         </div>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <Input label="Username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus required />
           <Input label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
           {error && <p className="break-words text-xs text-red-400">{error}</p>}
-          <Button type="submit" isLoading={isLoading} className="mt-2 w-full">
+          <Button type="submit" isLoading={isLoading} className="mt-2 w-full py-2.5">
             Sign in
           </Button>
         </form>

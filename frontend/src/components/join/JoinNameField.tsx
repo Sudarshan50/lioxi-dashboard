@@ -39,7 +39,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return (
     <>
       {text.slice(0, idx)}
-      <mark className="bg-transparent font-semibold text-indigo-200">{text.slice(idx, idx + query.length)}</mark>
+      <mark className="bg-transparent font-semibold text-teal-200">{text.slice(idx, idx + query.length)}</mark>
       {text.slice(idx + query.length)}
     </>
   );
@@ -263,7 +263,7 @@ function VcsNameCombobox({ names, namesLoading, namesError, value, onChange, onR
               </span>
               <span
                 className={`shrink-0 text-[10px] font-medium uppercase tracking-wide ${
-                  option.kind === "existing" ? "text-emerald-300/90" : "text-indigo-300"
+                  option.kind === "existing" ? "text-emerald-300/90" : "text-teal-300"
                 }`}
               >
                 {option.kind === "existing" ? "Existing" : "New"}
@@ -280,7 +280,7 @@ function VcsNameCombobox({ names, namesLoading, namesError, value, onChange, onR
       {namesError ? (
         <div className="flex flex-col gap-1.5">
           <p className="text-xs text-amber-300">Could not load existing names. You can still type a new one.</p>
-          <button type="button" onClick={onRetry} className="self-start text-xs text-indigo-300 hover:text-indigo-200">
+          <button type="button" onClick={onRetry} className="self-start text-xs text-teal-300 hover:text-teal-200">
             Retry list
           </button>
         </div>

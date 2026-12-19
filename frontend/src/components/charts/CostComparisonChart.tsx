@@ -18,9 +18,9 @@ interface Row {
 }
 
 const SERIES = [
-  { key: "estimated", label: "Estimated", color: "#818cf8" },
+  { key: "estimated", label: "Estimated", color: "#2dd4bf" },
   { key: "actual", label: "Actual (Azure)", color: "#34d399" },
-  { key: "newapi", label: "NewAPI", color: "#f0abfc" },
+  { key: "newapi", label: "NewAPI", color: "#67e8f9" },
   { key: "limit", label: "Azure limit", color: "#fbbf24" },
 ] as const;
 
@@ -55,7 +55,7 @@ export default function CostComparisonChart({ data, currency, usdInr }: CostComp
     <div className="w-full min-w-0" style={{ height: Math.max(280, rows.length * 76) }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 16, left: 4, bottom: 4 }} barCategoryGap="18%">
-          <CartesianGrid stroke="#242836" strokeDasharray="4 4" horizontal={false} />
+          <CartesianGrid stroke="#1e3344" strokeDasharray="4 4" horizontal={false} />
           <XAxis type="number" tickFormatter={fmt} stroke="#4b5563" fontSize={11} tickLine={false} axisLine={false} />
           <YAxis
             type="category"
@@ -68,8 +68,8 @@ export default function CostComparisonChart({ data, currency, usdInr }: CostComp
             tickFormatter={(name: string) => (name.length > 13 ? `${name.slice(0, 13)}…` : name)}
           />
           <Tooltip
-            cursor={{ fill: "rgba(99,102,241,0.06)" }}
-            contentStyle={{ background: "#12151f", border: "1px solid #2b3040", borderRadius: 10, fontSize: 12 }}
+            cursor={{ fill: "rgba(20,184,166,0.06)" }}
+            contentStyle={{ background: "#0c1822", border: "1px solid #2b3040", borderRadius: 10, fontSize: 12 }}
             formatter={(value: number, key) => [fmt(value), SERIES.find((s) => s.key === key)?.label ?? key]}
             labelFormatter={(label) => String(label)}
           />

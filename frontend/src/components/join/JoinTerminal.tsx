@@ -28,7 +28,7 @@ export default function JoinTerminal({
   }, [lines, waiting]);
 
   return (
-    <div className="join-term overflow-hidden rounded-xl border border-white/[0.1] bg-[#0b0d14] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+    <div className="join-term overflow-hidden rounded-xl border border-white/[0.1] bg-[#07141c] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
       <div className="flex items-center gap-2 border-b border-white/[0.06] px-3 py-1.5">
         <span className="h-2 w-2 rounded-full bg-rose-400/80" />
         <span className="h-2 w-2 rounded-full bg-amber-300/80" />

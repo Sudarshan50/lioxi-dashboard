@@ -152,11 +152,11 @@ export default function BanPage() {
       <Card className="flex flex-col gap-4">
         <h2 className="text-sm font-semibold text-gray-100">Auto-approve</h2>
         <div className="flex flex-col gap-4 divide-y divide-white/[0.05] [&>*:not(:first-child)]:pt-4">
-          {autoApproveRow(GROUP_SB, Boolean(settings.data?.auto_approve), "Deploys Lioxi-named accounts on submit.")}
+          {autoApproveRow(GROUP_SB, Boolean(settings.data?.auto_approve), "Join only saves the account. Deploy stays manual.")}
           {autoApproveRow(
             GROUP_VCS,
             Boolean(settings.data?.auto_approve_vcs),
-            "Deploys email-initial accounts on submit."
+            "Join only saves the account. Deploy stays manual."
           )}
         </div>
       </Card>

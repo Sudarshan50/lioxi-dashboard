@@ -16,7 +16,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(({ label, className, id, 
       ref={ref}
       id={id}
       className={clsx(
-        "w-full min-w-0 rounded-lg border border-surface-border bg-surface px-3 py-2 text-sm text-gray-100 outline-none transition-colors placeholder:text-gray-600 focus:border-accent",
+        "w-full min-w-0 rounded-xl border border-surface-border bg-surface/80 px-3 py-2 text-sm text-gray-100 outline-none transition-colors placeholder:text-gray-600 focus:border-accent focus:shadow-glow-sm",
         className
       )}
       {...props}

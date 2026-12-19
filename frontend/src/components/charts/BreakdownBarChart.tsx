@@ -19,7 +19,7 @@ export default function BreakdownBarChart({ data, metric, currency = "USD" }: Br
     <div className="h-56 w-full min-w-0 sm:h-64">
     <ResponsiveContainer width="100%" height="100%">
       <BarChart data={data} layout="vertical" margin={{ top: 4, right: 12, left: 4, bottom: 4 }}>
-        <CartesianGrid stroke="#242836" strokeDasharray="4 4" horizontal={false} />
+        <CartesianGrid stroke="#1e3344" strokeDasharray="4 4" horizontal={false} />
         <XAxis type="number" tickFormatter={formatter} stroke="#4b5563" fontSize={11} tickLine={false} axisLine={false} />
         <YAxis
           type="category"
@@ -32,11 +32,11 @@ export default function BreakdownBarChart({ data, metric, currency = "USD" }: Br
           tickFormatter={(name: string) => (name.length > 12 ? `${name.slice(0, 12)}…` : name)}
         />
         <Tooltip
-          contentStyle={{ background: "#161923", border: "1px solid #242836", borderRadius: 8, fontSize: 12 }}
+          contentStyle={{ background: "#0c1822", border: "1px solid #1e3344", borderRadius: 8, fontSize: 12 }}
           formatter={(value: number) => formatter(value)}
           labelFormatter={(label) => String(label)}
         />
-        <Bar dataKey={metric} fill="#6366f1" radius={[0, 6, 6, 0]} />
+        <Bar dataKey={metric} fill="#14b8a6" radius={[0, 6, 6, 0]} />
       </BarChart>
     </ResponsiveContainer>
     </div>

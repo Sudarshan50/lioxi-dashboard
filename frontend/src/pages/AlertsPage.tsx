@@ -109,7 +109,7 @@ function StatusPill({
         tone === "red" && "bg-red-500/15 text-red-300",
         tone === "amber" && "bg-amber-500/15 text-amber-300",
         tone === "green" && "bg-emerald-500/15 text-emerald-300",
-        tone === "violet" && "bg-violet-500/15 text-violet-300"
+        tone === "violet" && "bg-cyan-500/15 text-cyan-300"
       )}
     >
       {children}
@@ -502,13 +502,13 @@ export default function AlertsPage() {
               {thresholds.map((threshold) => (
                 <span
                   key={threshold}
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-1 text-xs font-medium text-indigo-200"
+                  className="inline-flex items-center gap-1 rounded-lg border border-teal-500/30 bg-teal-500/10 px-2 py-1 text-xs font-medium text-teal-200"
                 >
                   {threshold}%
                   <button
                     type="button"
                     onClick={() => setThresholds((prev) => prev.filter((t) => t !== threshold))}
-                    className="text-indigo-300/70 hover:text-red-300"
+                    className="text-teal-300/70 hover:text-red-300"
                     aria-label={`Remove ${threshold}% threshold`}
                   >
                     <X size={12} />
@@ -714,7 +714,7 @@ export default function AlertsPage() {
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <BellRing size={15} className="text-indigo-300" />
+                <BellRing size={15} className="text-teal-300" />
                 <h2 className="text-sm font-semibold text-gray-200">Account alert state</h2>
                 {visibleAlertState.length > 0 && (
                   <span className="text-xs tabular-nums font-normal text-gray-500">
@@ -839,7 +839,7 @@ export default function AlertsPage() {
 
           {(state.data ?? []).length > 0 && (
             <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-              <MetricTile label="NewAPI spend" value={formatCurrency(payableTotals.spend, "USD")} tone="text-violet-300" />
+              <MetricTile label="NewAPI spend" value={formatCurrency(payableTotals.spend, "USD")} tone="text-cyan-300" />
               <MetricTile label="Amount payable" value={formatCurrency(payableTotals.payable, "USD")} hint="visible rows" tone="text-amber-200" />
               <MetricTile
                 label="Unsettled"
@@ -878,7 +878,7 @@ export default function AlertsPage() {
                   <th className="py-2.5 pr-3 text-right font-medium">
                     <button
                       type="button"
-                      className={`hover:text-gray-200 ${alertSort.startsWith("spend") ? "text-indigo-300" : ""}`}
+                      className={`hover:text-gray-200 ${alertSort.startsWith("spend") ? "text-teal-300" : ""}`}
                       onClick={() => setAlertSort(alertSort === "spend-desc" ? "spend-asc" : "spend-desc")}
                     >
                       Spend
@@ -887,7 +887,7 @@ export default function AlertsPage() {
                   <th className="py-2.5 pr-3 text-right font-medium">
                     <button
                       type="button"
-                      className={`hover:text-gray-200 ${alertSort.startsWith("payable") ? "text-indigo-300" : ""}`}
+                      className={`hover:text-gray-200 ${alertSort.startsWith("payable") ? "text-teal-300" : ""}`}
                       onClick={() => setAlertSort(alertSort === "payable-desc" ? "payable-asc" : "payable-desc")}
                     >
                       Payable
@@ -897,7 +897,7 @@ export default function AlertsPage() {
                   <th className="py-2.5 pr-3 text-right font-medium">
                     <button
                       type="button"
-                      className={`hover:text-gray-200 ${alertSort.startsWith("headroom") ? "text-indigo-300" : ""}`}
+                      className={`hover:text-gray-200 ${alertSort.startsWith("headroom") ? "text-teal-300" : ""}`}
                       onClick={() => setAlertSort(alertSort === "headroom-asc" ? "headroom-desc" : "headroom-asc")}
                     >
                       Headroom
@@ -956,7 +956,7 @@ export default function AlertsPage() {
                           {channelLine && <p className="mt-0.5 break-all text-[11px] text-gray-500">{channelLine}</p>}
                         </div>
                       </td>
-                      <td className="py-3 pr-3 text-right tabular-nums text-violet-300">
+                      <td className="py-3 pr-3 text-right tabular-nums text-cyan-300">
                         <div>{formatCurrency(split && channel ? channel.spend_usd : item.spend_usd, "USD")}</div>
                         {split && lead && (
                           <p className="mt-0.5 text-[11px] font-normal text-gray-500">
@@ -1008,7 +1008,7 @@ export default function AlertsPage() {
                               type="button"
                               disabled={pendingCap}
                               onClick={() => handleMarkAtCap(item, true)}
-                              className="text-[11px] font-medium text-indigo-300 hover:text-indigo-200 disabled:opacity-50"
+                              className="text-[11px] font-medium text-teal-300 hover:text-teal-200 disabled:opacity-50"
                             >
                               Tag at cap
                             </button>
@@ -1074,7 +1074,7 @@ export default function AlertsPage() {
               <tfoot>
                 <tr className="border-t border-white/[0.08] bg-black/20 text-xs font-medium">
                   <td className="px-4 py-3 pr-3 text-gray-200 sm:px-5">TOTAL</td>
-                  <td className="py-3 pr-3 text-right tabular-nums text-violet-300">
+                  <td className="py-3 pr-3 text-right tabular-nums text-cyan-300">
                     {formatCurrency(payableTotals.spend, "USD")}
                   </td>
                   <td className="py-3 pr-3 text-right tabular-nums text-amber-200">
@@ -1196,7 +1196,7 @@ export default function AlertsPage() {
                         <span className="text-amber-400/80">{row.inactive}</span>)
                       </span>
                     </td>
-                    <td className="px-3 py-2 text-right tabular-nums text-violet-300">
+                    <td className="px-3 py-2 text-right tabular-nums text-cyan-300">
                       {formatCurrency(row.spend, "USD")}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums text-amber-200">
@@ -1229,7 +1229,7 @@ export default function AlertsPage() {
                       <span className="text-amber-400/80">{payableTotals.inactive}</span>)
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-right tabular-nums text-violet-300">
+                  <td className="px-3 py-2 text-right tabular-nums text-cyan-300">
                     {formatCurrency(payableTotals.spend, "USD")}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums text-amber-200">

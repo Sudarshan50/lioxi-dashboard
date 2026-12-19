@@ -21,20 +21,20 @@ export default function UsageAreaChart({ data, split }: UsageAreaChartProps) {
       <ComposedChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <defs>
           <linearGradient id="tokenGradient" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%" stopColor="#6366f1" stopOpacity={0.4} />
-            <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
+            <stop offset="5%" stopColor="#14b8a6" stopOpacity={0.4} />
+            <stop offset="95%" stopColor="#14b8a6" stopOpacity={0} />
           </linearGradient>
         </defs>
-        <CartesianGrid stroke="#242836" strokeDasharray="4 4" vertical={false} />
+        <CartesianGrid stroke="#1e3344" strokeDasharray="4 4" vertical={false} />
         <XAxis dataKey="bucket" tickFormatter={formatDateTime} stroke="#4b5563" fontSize={11} tickLine={false} axisLine={false} />
         <YAxis tickFormatter={formatTokens} stroke="#4b5563" fontSize={11} tickLine={false} axisLine={false} />
         <Tooltip
-          contentStyle={{ background: "#161923", border: "1px solid #242836", borderRadius: 8, fontSize: 12 }}
+          contentStyle={{ background: "#0c1822", border: "1px solid #1e3344", borderRadius: 8, fontSize: 12 }}
           labelFormatter={(value) => formatDateTime(String(value))}
           formatter={(value: number, name: string) => [formatTokens(value), name]}
         />
         {split && split.length > 0 && <Legend wrapperStyle={{ fontSize: 11 }} iconType="plainline" />}
-        <Area type="monotone" dataKey="total_tokens" name="Total tokens" stroke="#6366f1" fill="url(#tokenGradient)" strokeWidth={2} />
+        <Area type="monotone" dataKey="total_tokens" name="Total tokens" stroke="#14b8a6" fill="url(#tokenGradient)" strokeWidth={2} />
         {(split ?? []).map((series) => (
           <Line
             key={series.key}

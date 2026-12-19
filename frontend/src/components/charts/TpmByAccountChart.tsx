@@ -5,7 +5,7 @@ import Modal from "@/components/ui/Modal";
 import { formatDateTime, formatRate } from "@/lib/format";
 import { AccountTpmPoint } from "@/types";
 
-const COLORS = ["#6366f1", "#22d3ee", "#f59e0b", "#34d399", "#f43f5e", "#a78bfa", "#38bdf8", "#fb7185", "#84cc16", "#e879f9"];
+const COLORS = ["#14b8a6", "#22d3ee", "#f59e0b", "#34d399", "#f43f5e", "#5eead4", "#38bdf8", "#fb7185", "#84cc16", "#0891b2"];
 
 export default function TpmByAccountChart({ data }: { data: AccountTpmPoint[] }) {
   const [selectedBucket, setSelectedBucket] = useState<string | null>(null);
@@ -40,10 +40,10 @@ export default function TpmByAccountChart({ data }: { data: AccountTpmPoint[] })
               if (state?.activeLabel) setSelectedBucket(String(state.activeLabel));
             }}
           >
-            <CartesianGrid stroke="#242836" strokeDasharray="4 4" vertical={false} />
+            <CartesianGrid stroke="#1e3344" strokeDasharray="4 4" vertical={false} />
             <XAxis dataKey="bucket" tickFormatter={formatDateTime} stroke="#4b5563" fontSize={11} tickLine={false} axisLine={false} />
             <YAxis tickFormatter={formatRate} stroke="#4b5563" fontSize={11} tickLine={false} axisLine={false} />
-            <Tooltip content={() => null} cursor={{ stroke: "#6366f1", strokeWidth: 1, strokeDasharray: "4 4" }} />
+            <Tooltip content={() => null} cursor={{ stroke: "#14b8a6", strokeWidth: 1, strokeDasharray: "4 4" }} />
             <Legend wrapperStyle={{ fontSize: 12 }} />
             {accounts.map((name, index) => (
               <Line
