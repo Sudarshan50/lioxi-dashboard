@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 from app.services.account_service import (
     AccountService,
     AccountValidationError,
+    _chat_replied,
     azure_resource_missing,
     azure_stack_already_gone,
     portal_account_for_redeploy,
@@ -209,21 +210,44 @@ class RedeployAccount(unittest.IsolatedAsyncioTestCase):
         box = SimpleNamespace(decrypt=lambda _secret: "plain-secret")
         return AccountService(repo, box)
 
-    async def test_connection_ok_when_resource_404_but_sp_lists(self):
-        account = _account()
+    async def test_connection_fails_when_the_model_does_not_reply(self):
+        account = _account(endpoint="https://mayank.openai.azure.com", openai_api_key_encrypted="enc")
         service = self._service(account)
-        provider = SimpleNamespace(
-            list_deployments=AsyncMock(
-                side_effect=RuntimeError(
-                    "Azure API error (404): The Resource 'Microsoft.CognitiveServices/accounts/x' was not found."
-                )
-            ),
-            discover_resources=AsyncMock(return_value=[]),
-        )
-        with patch("app.services.account_service.get_provider", return_value=provider):
-            result = await service.test_connection(226)
+        service._account_api_key = AsyncMock(return_value="test-key")
+        service._deployed_chat_models = AsyncMock(return_value=[("gpt-4.1-mini", False)])
+        service._chat_model = AsyncMock(return_value=(False, "gpt-4.1-mini did not reply."))
+        service._store_chat_results = AsyncMock()
+        result = await service.test_connection(226)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("did not reply", result["detail"])
+
+    async def test_connection_ok_when_the_model_replies(self):
+        account = _account(endpoint="https://mayank.openai.azure.com", openai_api_key_encrypted="enc")
+        service = self._service(account)
+        service._account_api_key = AsyncMock(return_value="test-key")
+        service._deployed_chat_models = AsyncMock(return_value=[("gpt-4.1-mini", False)])
+        service._chat_model = AsyncMock(return_value=(True, "gpt-4.1-mini replied."))
+        service._store_chat_results = AsyncMock()
+        result = await service.test_connection(226)
         self.assertEqual(result["status"], "ok")
-        self.assertIn("missing", result["detail"].lower())
+        self.assertIn("replied", result["detail"])
+
+    async def test_connection_treats_chat_crash_as_failure(self):
+        account = _account(endpoint="https://mayank.openai.azure.com", openai_api_key_encrypted="enc")
+        service = self._service(account)
+        service._account_api_key = AsyncMock(return_value="test-key")
+        service._deployed_chat_models = AsyncMock(return_value=[("gpt-4.1-mini", False)])
+        service._chat_model = AsyncMock(side_effect=RuntimeError("socket closed"))
+        service._store_chat_results = AsyncMock()
+        result = await service.test_connection(226)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("chat failed", result["detail"])
+
+    def test_chat_replied_requires_model_text(self):
+        self.assertTrue(_chat_replied('{"choices":[{"message":{"content":"pong"}}]}'))
+        self.assertFalse(_chat_replied('{"choices":[{"message":{"role":"assistant","content":""}}]}'))
+        self.assertFalse(_chat_replied('{"choices":[]}'))
+        self.assertFalse(_chat_replied("not-json"))
 
     async def test_queue_redeploy_starts_job(self):
         account = _account(new_api_name="kimi-k3-500k-proxy-186", new_api_channel_id=186)
@@ -241,6 +265,13 @@ class RedeployAccount(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["account_holder"], "x@y.com")
         self.assertEqual(payload["new_api_enable"], "1")
         self.assertTrue(start.await_args.kwargs.get("on_complete") or start.await_args.args[4:])
+
+    async def test_queue_redeploy_refuses_banned(self):
+        account = _account(banned=True, owner_tag="Mayank", group_tag="vcs")
+        service = self._service(account)
+        with self.assertRaises(AccountValidationError) as ctx:
+            await service.queue_redeploy(226)
+        self.assertIn("banned", str(ctx.exception).lower())
 
     async def test_finalize_redeploy_syncs_and_enables(self):
         account = _account(

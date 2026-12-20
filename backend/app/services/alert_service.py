@@ -350,6 +350,7 @@ async def alert_state(session: AsyncSession) -> list[dict]:
                 "exhausted_reason": "overspent" if auto_cap else "manual" if manual_cap else None,
                 "at_cap_manual": manual_cap,
                 "blocked": bool(getattr(account, "blocked", False)),
+                "banned": bool(getattr(account, "banned", False)),
                 "alert_level": account.new_api_alert_level or 0,
                 "payable_settled": bool(getattr(account, "payable_settled", False)),
                 "payable_settled_at": account.payable_settled_at.isoformat()

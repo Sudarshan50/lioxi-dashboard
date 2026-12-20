@@ -257,6 +257,16 @@ async def talk_once(account: ProviderAccount, model_name: str, api_key: str) -> 
 
 
 async def talk_account(session: AsyncSession, account: ProviderAccount) -> dict[str, Any]:
+    from app.services.join_enrollee_service import account_banned, banned_detail
+
+    if await account_banned(session, account):
+        return {
+            "ok": False,
+            "talked": 0,
+            "failed": 1,
+            "model_name": None,
+            "detail": banned_detail(account.owner_tag, account.group_tag),
+        }
     async with _talk_slots:
         return await _talk_account(session, account)
 
@@ -293,6 +303,10 @@ async def _talk_one_account(account_id: int) -> dict[str, int]:
         account = await AccountRepository(session).get(account_id)
         if account is None or not account.incubation or account.blocked:
             return {"talked": 0, "failed": 0}
+        from app.services.join_enrollee_service import account_banned
+
+        if await account_banned(session, account):
+            return {"talked": 0, "failed": 0}
         result = await talk_account(session, account)
         if result["ok"]:
             logger.info("Incubation talk ok %s %s", account.name, result.get("model_name"))
@@ -310,7 +324,7 @@ async def talk_incubation_accounts(session: AsyncSession) -> dict[str, int]:
     account_ids = [
         row.id
         for row in await AccountRepository(session).list_all()
-        if row.incubation and not row.blocked
+        if row.incubation and not row.blocked and not getattr(row, "banned", False)
     ]
     if not account_ids:
         return {"talked": 0, "failed": 0}
@@ -406,6 +420,7 @@ async def attach_pending_incubation(session: AsyncSession, rows: list, submits: 
         row.can_start_incubation = bool(
             getattr(row, "can_retry_deploy", False)
             and row.status == "pending_approval"
+            and not getattr(row, "banned", False)
             and no_stack_failure(getattr(row, "deploy_attempts", None), getattr(row, "error_message", None))
         )
 
@@ -453,7 +468,7 @@ async def check_incubation_quotas(session: AsyncSession) -> dict[str, int]:
     accounts = [
         row
         for row in await AccountRepository(session).list_all()
-        if row.incubation and not row.blocked
+        if row.incubation and not row.blocked and not getattr(row, "banned", False)
     ]
     emails = await emails_by_subscription(session)
     notified = 0
@@ -737,6 +752,10 @@ async def _start_incubation_for_submit(session: AsyncSession, row) -> dict[str, 
     await session.refresh(row)
     if row.status != "pending_approval":
         raise IncubationError("Only a pending submit can start incubation.")
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(session, row.person_associated, row.group_tag):
+        raise IncubationError(banned_detail(row.person_associated, row.group_tag))
     from app.services.submit_service import _approve_has_work
 
     if _approve_has_work(row.id):

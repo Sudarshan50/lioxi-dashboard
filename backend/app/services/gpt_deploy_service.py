@@ -127,6 +127,7 @@ def kimi_k3_live(account: ProviderAccount) -> bool:
     """Enabled Kimi K3 channel. These accounts are listed and deployed first."""
     return (
         not bool(account.blocked)
+        and not bool(getattr(account, "banned", False))
         and account.new_api_status == 1
         and is_kimi_channel_name(account.new_api_name)
     )
@@ -143,6 +144,8 @@ def account_sort_key(row: dict[str, Any]) -> tuple:
 def eligibility_error(account: ProviderAccount) -> str | None:
     if account.blocked:
         return "This account is blocked."
+    if getattr(account, "banned", False):
+        return "This account is banned."
     if not is_gpt_tier_account(account):
         return "GPT deploy is available on 10k and 1k accounts."
     return None
@@ -283,6 +286,7 @@ def _account_row(
         "new_api_name": account.new_api_name or "",
         "new_api_status": account.new_api_status,
         "blocked": bool(account.blocked),
+        "banned": bool(getattr(account, "banned", False)),
         "grant_tier": grant_tier(account),
         "kimi_live": kimi_k3_live(account),
         "gpt_deployed": bool(host and host in (deployed_hosts or set())),
@@ -322,7 +326,10 @@ async def list_gpt_accounts(session: AsyncSession) -> list[dict[str, Any]]:
     config = await get_alert_config(session)
     buffer = float(config["overspend_buffer_usd"])
     deployed_hosts, sol_hosts = await _deployed_hosts()
-    rows = (await session.execute(select(ProviderAccount))).scalars().all()
+    rows = list((await session.execute(select(ProviderAccount))).scalars().all())
+    from app.services.join_enrollee_service import attach_account_banned
+
+    await attach_account_banned(session, rows)
     accounts = [
         _account_row(row, buffer, deployed_hosts, sol_hosts) for row in rows if is_gpt_tier_account(row)
     ]
@@ -372,6 +379,9 @@ async def account_availability(session: AsyncSession, account_id: int) -> dict[s
     account = await session.get(ProviderAccount, account_id)
     if account is None:
         raise GptDeployError("Account not found.")
+    from app.services.join_enrollee_service import attach_account_banned
+
+    await attach_account_banned(session, [account])
     config = await get_alert_config(session)
     buffer = float(config["overspend_buffer_usd"])
     payload = _account_row(account, buffer)
@@ -470,11 +480,17 @@ async def start_gpt_deploy(account_ids: list[int], stack: bool, models: list[str
     ranked: list[tuple[int, str, bool]] = []
     skipped: list[str] = []
     async with SessionLocal() as session:
+        from app.services.join_enrollee_service import attach_account_banned
+
+        loaded: list[ProviderAccount] = []
         for account_id in ids:
             account = await session.get(ProviderAccount, account_id)
             if account is None:
                 skipped.append(f"{account_id}: account not found")
                 continue
+            loaded.append(account)
+        await attach_account_banned(session, loaded)
+        for account in loaded:
             error = eligibility_error(account)
             if error:
                 skipped.append(f"{account.name}: {error}")
@@ -591,6 +607,10 @@ async def _run_batch(
 
 
 async def _deploy(session: AsyncSession, account: ProviderAccount, wanted: list[str], action: str) -> None:
+    from app.services.join_enrollee_service import account_banned, banned_detail
+
+    if await account_banned(session, account):
+        raise GptDeployError(banned_detail(account.owner_tag, account.group_tag))
     await _write_log(
         session,
         account,
@@ -864,7 +884,7 @@ def match_gpt_channel(channels: list[dict], host: str | None) -> dict | None:
 
 def desired_channel_status(account: ProviderAccount, exhausted: bool) -> int:
     """Off when the account is already stopped, so a new channel cannot outlive the limit."""
-    if exhausted or account.blocked or account.new_api_status == 2:
+    if exhausted or account.blocked or getattr(account, "banned", False) or account.new_api_status == 2:
         return 2
     return 1
 
@@ -878,6 +898,9 @@ async def _ensure_newapi_channel(
     prefix: str = GPT_CHANNEL_PREFIX,
     tag: str = GPT_CHANNEL_TAG,
 ) -> bool:
+    from app.services.join_enrollee_service import attach_account_banned
+
+    await attach_account_banned(session, [account])
     config = await get_alert_config(session)
     buffer = float(config["overspend_buffer_usd"])
     exhausted = credits_exhausted(account, buffer)

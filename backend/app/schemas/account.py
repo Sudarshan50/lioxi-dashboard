@@ -92,6 +92,10 @@ class QuotaWatchRequest(BaseModel):
     enabled: bool
 
 
+class AccountBannedRequest(BaseModel):
+    banned: bool
+
+
 class AccountResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -138,6 +142,7 @@ class AccountResponse(BaseModel):
     payable_settled_at: datetime | None = None
     at_cap_manual: bool = False
     blocked: bool = False
+    banned: bool = False
     gpt_deployed: bool = False
     channel_cards: list[ChannelCard] = Field(default_factory=list)
     has_api_key: bool = False

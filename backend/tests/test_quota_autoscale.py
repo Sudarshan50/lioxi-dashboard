@@ -307,11 +307,12 @@ class GptQuotaUpgrade(unittest.TestCase):
         classic = _gpt_portal()
         sol_only = _gpt_portal(resource_name="res-sol", name="sol", subscription_id="sub-2")
         blocked = _gpt_portal(resource_name="res-blocked", blocked=True, subscription_id="sub-3")
+        banned = _gpt_portal(resource_name="res-banned", banned=True, subscription_id="sub-5")
         plain = _gpt_portal(resource_name="res-plain", subscription_id="sub-4")
         duplicate = _gpt_portal(name="classic-copy")
         picked = select_gpt_upgrade_accounts(
-            [classic, sol_only, blocked, plain, duplicate],
-            {"res-a"},
+            [classic, sol_only, blocked, banned, plain, duplicate],
+            {"res-a", "res-banned"},
             {"res-sol"},
         )
         self.assertEqual([row.resource_name for row in picked], ["res-a", "res-sol"])

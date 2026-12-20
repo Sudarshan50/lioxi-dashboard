@@ -252,6 +252,12 @@ class GptAccountGateTests(unittest.TestCase):
         account = SimpleNamespace(name="Lioxi-Yuvraj12", credits_limit=10000, credits_currency="USD", blocked=True)
         self.assertIn("blocked", eligibility_error(account) or "")
 
+    def test_banned_account_is_rejected(self):
+        account = SimpleNamespace(
+            name="SB-AI-Shaurya", credits_limit=10000, credits_currency="USD", blocked=False, banned=True
+        )
+        self.assertIn("banned", eligibility_error(account) or "")
+
     def test_stopped_account_creates_a_disabled_channel(self):
         live = SimpleNamespace(blocked=False, new_api_status=1)
         stopped = SimpleNamespace(blocked=False, new_api_status=2)

@@ -42,6 +42,15 @@ router = APIRouter(prefix="/api/pending", tags=["pending"], dependencies=[Depend
 async def pending_list(db: AsyncSession = Depends(get_db)) -> PendingListResponse:
     rows = await list_pending(db)
     public = [pending_public(row) for row in rows]
+    from app.services.join_enrollee_service import banned_detail, banned_keys, is_banned_owner
+
+    keys = await banned_keys(db)
+    for item in public:
+        item.banned = is_banned_owner(keys, item.person_associated, item.group_tag)
+        if item.banned:
+            item.can_retry_deploy = False
+            if not item.error_message:
+                item.error_message = banned_detail(item.person_associated, item.group_tag)
     await attach_pending_incubation(db, public, rows)
     return PendingListResponse(
         requests=public,
@@ -150,6 +159,12 @@ async def pending_incubation_talk(request_id: int, db: AsyncSession = Depends(ge
     row = await get_request_by_id(db, request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Pending request not found.")
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(db, row.person_associated, row.group_tag):
+        detail = banned_detail(row.person_associated, row.group_tag)
+        await remember_incubation_error(db, row, detail)
+        raise HTTPException(status_code=400, detail=detail)
     account = await incubation_account_for_submit(db, row.subscription_id, row.client_id)
     if account is None:
         detail = "This pending account is not under incubation."

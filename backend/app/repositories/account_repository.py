@@ -10,11 +10,20 @@ class AccountRepository:
         self._session = session
 
     async def list_all(self) -> list[ProviderAccount]:
+        from app.services.join_enrollee_service import attach_account_banned
+
         result = await self._session.execute(select(ProviderAccount).order_by(ProviderAccount.name))
-        return list(result.scalars())
+        accounts = list(result.scalars())
+        await attach_account_banned(self._session, accounts)
+        return accounts
 
     async def get(self, account_id: int) -> ProviderAccount | None:
-        return await self._session.get(ProviderAccount, account_id)
+        from app.services.join_enrollee_service import attach_account_banned
+
+        account = await self._session.get(ProviderAccount, account_id)
+        if account is not None:
+            await attach_account_banned(self._session, [account])
+        return account
 
     async def get_by_name(self, name: str) -> ProviderAccount | None:
         result = await self._session.execute(select(ProviderAccount).where(ProviderAccount.name == name))

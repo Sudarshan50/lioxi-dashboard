@@ -1,3 +1,5 @@
+import asyncio
+import json
 import logging
 
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +35,51 @@ class DuplicateAccountError(Exception):
 
 class AccountValidationError(Exception):
     pass
+
+
+_NON_CHAT = ("embed", "whisper", "tts", "dall-e", "dalle", "sora")
+
+
+def _choice_text(choice: object) -> str:
+    if not isinstance(choice, dict):
+        return ""
+    text = choice.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(str(item.get("text") or ""))
+        joined = "".join(parts).strip()
+        if joined:
+            return joined
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
+    if isinstance(reasoning, str) and reasoning.strip():
+        return reasoning.strip()
+    return ""
+
+
+def _chat_replied(body: str) -> bool:
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        return False
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    return isinstance(choices, list) and any(_choice_text(choice) for choice in choices)
+
+
+def _chat_deployment(deployment_name: str, model_name: str) -> bool:
+    blob = f"{deployment_name} {model_name}".lower()
+    return not any(token in blob for token in _NON_CHAT)
 
 
 def azure_stack_already_gone(*texts: str | None) -> bool:
@@ -341,6 +388,7 @@ class AccountService:
 
     async def rotate_api_key(self, account_id: int, *, push_newapi: bool = True) -> dict[str, str | None]:
         account = await self._get_or_raise(account_id)
+        self._refuse_banned(account)
         from app.core.exceptions import AzureApiError
         from app.providers.azure.arm_client import AzureArmClient
         from app.providers.azure.token_provider import AzureTokenProvider
@@ -450,22 +498,143 @@ class AccountService:
 
     async def test_connection(self, account_id: int) -> dict:
         account = await self._get_or_raise(account_id)
+        api_key = await self._account_api_key(account)
+        if not api_key:
+            return {"status": "error", "detail": "No API key is stored for this account."}
+        models = await self._deployed_chat_models(account)
+        if not models:
+            return {"status": "error", "detail": "No deployed model is available to chat."}
+        raw = await asyncio.gather(
+            *[self._chat_model(account.endpoint or "", api_key, name, kimi) for name, kimi in models],
+            return_exceptions=True,
+        )
+        results: list[tuple[bool, str]] = []
+        for (name, _kimi), item in zip(models, raw, strict=True):
+            if isinstance(item, Exception):
+                results.append((False, f"{name} chat failed. {str(item)[:160]}"))
+            else:
+                results.append(item)
+        await self._store_chat_results(account.id, models, results)
+        failed = [detail for ok, detail in results if not ok]
+        if failed:
+            return {"status": "error", "detail": " ".join(failed)}
+        names = ", ".join(name for name, _kimi in models)
+        return {"status": "ok", "detail": f"{names} replied."}
+
+    async def _account_api_key(self, account: ProviderAccount) -> str:
+        from app.services.openai_key_store import decrypt_foundry_key, decrypt_openai_api_key
+
+        key = (decrypt_openai_api_key(account) or "").strip()
+        if key:
+            return key
+        key = (
+            await decrypt_foundry_key(
+                self._account_repository._session, account.subscription_id, account.resource_name
+            )
+            or ""
+        ).strip()
+        if key:
+            return key
+        from app.archive import current_archive
+
+        if current_archive():
+            return ""
+        fetched, _error = await self._fetch_and_store_foundry_key(account)
+        return (fetched or "").strip()
+
+    async def _deployed_chat_models(self, account: ProviderAccount) -> list[tuple[str, bool]]:
+        from app.services.foundry_onboard import _is_kimi
+        from app.services.foundry_store import list_for_accounts
+
+        summaries = await list_for_accounts(self._account_repository._session, [account.id])
+        deployed = [
+            (row.model_name, _is_kimi(row.model_name, row.model_format))
+            for row in summaries.get(account.id, [])
+            if (row.state or "").lower() == "succeeded" and row.model_name
+        ]
+        if deployed:
+            return deployed
         provider = get_provider(account.provider_type)
-        credentials = self._credentials_for(account)
         try:
-            await provider.list_deployments(credentials, account.resource_id)
-            return {"status": "ok"}
-        except Exception as exc:  # noqa: BLE001 - surfaced directly to the admin UI
-            if not azure_resource_missing(str(exc)):
-                return {"status": "error", "detail": str(exc)}
-            try:
-                await provider.discover_resources(credentials)
-            except Exception as inner:  # noqa: BLE001
-                return {"status": "error", "detail": str(inner)}
-            return {
-                "status": "ok",
-                "detail": "Service principal is valid. The Foundry account is missing — redeploy to recreate it.",
-            }
+            live = await provider.list_deployments(self._credentials_for(account), account.resource_id)
+        except Exception:
+            return []
+        found: list[tuple[str, bool]] = []
+        for item in live or []:
+            name = str(getattr(item, "name", None) or "")
+            model_name = str(getattr(item, "model_name", None) or name)
+            if name and _chat_deployment(name, model_name):
+                found.append((name, _is_kimi(model_name, None)))
+        return found
+
+    async def _chat_model(self, endpoint: str, api_key: str, model_name: str, kimi: bool) -> tuple[bool, str]:
+        import httpx
+        from urllib.parse import quote
+
+        host = (
+            (endpoint or "")
+            .replace(".cognitiveservices.azure.com", ".openai.azure.com")
+            .replace(".services.ai.azure.com", ".openai.azure.com")
+            .rstrip("/")
+        )
+        if not host:
+            return False, f"{model_name} has no endpoint."
+        api = "2024-10-21" if kimi else "2025-04-01-preview"
+        url = f"{host}/openai/deployments/{quote(model_name, safe='')}/chat/completions?api-version={api}"
+        bodies = [{"messages": [{"role": "user", "content": "Reply with the word pong."}], "max_completion_tokens": 64}]
+        if kimi:
+            bodies = [
+                {"messages": [{"role": "user", "content": "Reply with the word pong."}], "max_tokens": 64},
+                {"messages": [{"role": "user", "content": "Reply with the word pong."}], "max_completion_tokens": 64},
+            ]
+        last = f"{model_name} did not reply."
+        async with httpx.AsyncClient(timeout=60) as client:
+            for body in bodies:
+                try:
+                    resp = await client.post(
+                        url,
+                        headers={"api-key": api_key, "content-type": "application/json"},
+                        json=body,
+                    )
+                except httpx.HTTPError as exc:
+                    last = f"{model_name} chat failed. {str(exc)[:160]}"
+                    continue
+                if resp.status_code == 200 and _chat_replied(resp.text or ""):
+                    return True, f"{model_name} replied."
+                if resp.status_code == 200:
+                    last = f"{model_name} did not reply."
+                else:
+                    last = f"{model_name} chat returned HTTP {resp.status_code}."
+                if resp.status_code == 401:
+                    return False, f"{model_name} rejected the API key."
+        return False, last
+
+    async def _store_chat_results(
+        self,
+        account_id: int,
+        models: list[tuple[str, bool]],
+        results: list[tuple[bool, str]],
+    ) -> None:
+        from app.services.foundry_store import list_for_accounts
+
+        session = self._account_repository._session
+        rows = (await list_for_accounts(session, [account_id])).get(account_id, [])
+        by_name = {name: result for (name, _kimi), result in zip(models, results, strict=True)}
+        changed = False
+        for row in rows:
+            result = by_name.get(row.model_name)
+            if result is None:
+                continue
+            ok, detail = result
+            if bool(row.ping_ok) != ok:
+                row.ping_ok = ok
+                changed = True
+            next_error = None if ok else detail
+            if row.error != next_error:
+                row.error = next_error
+                changed = True
+        if changed:
+            await session.commit()
 
     async def discover_for_account(self, account_id: int) -> list[dict]:
         account = await self._get_or_raise(account_id)
@@ -558,6 +727,7 @@ class AccountService:
 
     async def queue_redeploy(self, account_id: int) -> dict[str, str | None]:
         account = await self._get_or_raise(account_id)
+        self._refuse_banned(account)
         if not account.client_secret_encrypted:
             raise AccountValidationError("This account has no service principal secret to redeploy with.")
         from app.services.deploy_defaults import resolve_routing
@@ -599,6 +769,7 @@ class AccountService:
 
     async def finalize_redeploy(self, account_id: int) -> dict:
         account = await self._get_or_raise(account_id)
+        self._refuse_banned(account)
         session = self._account_repository._session
         await self._retarget_newapi_channel(account)
         new_api: dict = {"status": "skipped"}
@@ -715,6 +886,13 @@ class AccountService:
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found")
         return account
+
+    def _refuse_banned(self, account: ProviderAccount) -> None:
+        if not getattr(account, "banned", False):
+            return
+        from app.services.join_enrollee_service import banned_detail
+
+        raise AccountValidationError(banned_detail(account.owner_tag, account.group_tag))
 
     def _credentials_for(self, account: ProviderAccount) -> ProviderCredentials:
         return ProviderCredentials(

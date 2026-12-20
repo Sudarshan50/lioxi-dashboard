@@ -445,7 +445,9 @@ def _channel_block(
     percent = _percent(account)
     title = html.escape(account.new_api_name or account.name or "channel")
     extra = ""
-    if getattr(account, "blocked", False):
+    if getattr(account, "banned", False):
+        extra = " · banned"
+    elif getattr(account, "blocked", False):
         extra = " · blocked"
     elif not _is_live(account):
         extra = " · paused"

@@ -7,6 +7,7 @@ from app.dependencies import get_current_admin, get_sync_orchestrator
 from app.repositories.account_repository import AccountRepository
 from app.schemas.account import (
     AccountApiKeyResponse,
+    AccountBannedRequest,
     AccountCreateRequest,
     ChannelCard,
     AccountDiscoverDeploymentsRequest,
@@ -54,13 +55,37 @@ async def discover_deployments(payload: AccountDiscoverDeploymentsRequest, servi
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+async def _refuse_banned(db: AsyncSession, account) -> None:
+    from app.services.join_enrollee_service import account_banned, banned_detail
+
+    if await account_banned(db, account):
+        raise HTTPException(status_code=400, detail=banned_detail(account.owner_tag, account.group_tag))
+
+
+async def _public_account(db: AsyncSession, account) -> AccountResponse:
+    from app.services.foundry_store import list_for_accounts
+    from app.services.join_enrollee_service import account_banned
+
+    item = AccountResponse.model_validate(account)
+    item.foundry_models = [
+        FoundryModelResponse.model_validate(row) for row in (await list_for_accounts(db, [account.id])).get(account.id, [])
+    ]
+    item.has_foundry = bool(item.foundry_models)
+    item.quota_watch = bool(account.quota_watch)
+    item.incubation = bool(account.incubation)
+    item.banned = await account_banned(db, account)
+    return item
+
+
 @router.get("", response_model=list[AccountResponse])
 async def list_accounts(service: AccountService = Depends(_service), db: AsyncSession = Depends(get_db)):
     from app.services.foundry_store import list_for_accounts
+    from app.services.join_enrollee_service import banned_keys, is_banned_owner
 
     accounts = await service.list_accounts()
     cards = await cards_by_host()
     summaries = await list_for_accounts(db, [account.id for account in accounts])
+    keys = await banned_keys(db)
     rows: list[AccountResponse] = []
     for account in accounts:
         item = AccountResponse.model_validate(account)
@@ -71,18 +96,24 @@ async def list_accounts(service: AccountService = Depends(_service), db: AsyncSe
         item.has_foundry = bool(item.foundry_models)
         item.quota_watch = bool(account.quota_watch)
         item.incubation = bool(account.incubation)
+        item.banned = is_banned_owner(keys, account.owner_tag, account.group_tag)
         rows.append(item)
     return rows
 
 
 @router.post("", response_model=AccountResponse)
-async def create_account(payload: AccountCreateRequest, service: AccountService = Depends(_service)):
+async def create_account(
+    payload: AccountCreateRequest,
+    service: AccountService = Depends(_service),
+    db: AsyncSession = Depends(get_db),
+):
     try:
-        return await service.create_account(payload)
+        account = await service.create_account(payload)
     except DuplicateAccountError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AccountValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _public_account(db, account)
 
 
 @router.get("/{account_id}/deployments", response_model=list[DeploymentResponse])
@@ -114,7 +145,13 @@ async def reveal_account_api_key(account_id: int, service: AccountService = Depe
 
 
 @router.post("/{account_id}/rotate-key", response_model=AccountApiKeyResponse)
-async def rotate_account_api_key(account_id: int, service: AccountService = Depends(_service)):
+async def rotate_account_api_key(
+    account_id: int,
+    service: AccountService = Depends(_service),
+    db: AsyncSession = Depends(get_db),
+):
+    account = await _load_account(db, account_id)
+    await _refuse_banned(db, account)
     try:
         return await service.rotate_api_key(account_id)
     except AccountNotFoundError as exc:
@@ -135,6 +172,7 @@ async def deploy_foundry_model(account_id: int, payload: FoundryDeployRequest, d
     from app.services.foundry_onboard import FoundryOnboardError, deploy_missing
 
     account = await _load_account(db, account_id)
+    await _refuse_banned(db, account)
     try:
         rows = await deploy_missing(db, account, payload.model_name.strip())
     except FoundryOnboardError as exc:
@@ -147,6 +185,7 @@ async def retry_foundry_models(account_id: int, db: AsyncSession = Depends(get_d
     from app.services.foundry_onboard import FoundryOnboardError, retry_failed
 
     account = await _load_account(db, account_id)
+    await _refuse_banned(db, account)
     try:
         rows = await retry_failed(db, account)
     except FoundryOnboardError as exc:
@@ -163,6 +202,7 @@ async def incubation_talk(account_id: int, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Account not found.")
     if not account.incubation:
         raise HTTPException(status_code=400, detail="This account is not under incubation.")
+    await _refuse_banned(db, account)
     result = await talk_account(db, account)
     if not result["ok"]:
         from app.services.incubation_service import remember_incubation_error_for_account
@@ -174,26 +214,39 @@ async def incubation_talk(account_id: int, db: AsyncSession = Depends(get_db)):
 
 @router.post("/{account_id}/quota-watch", response_model=AccountResponse)
 async def set_quota_watch(account_id: int, payload: QuotaWatchRequest, db: AsyncSession = Depends(get_db)):
-    from app.services.foundry_store import list_for_accounts
-
     repo = AccountRepository(db)
     account = await repo.get(account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="Account not found.")
+    if payload.enabled:
+        await _refuse_banned(db, account)
     account.quota_watch = payload.enabled
     await repo.save(account)
-    item = AccountResponse.model_validate(account)
-    item.foundry_models = [
-        FoundryModelResponse.model_validate(row) for row in (await list_for_accounts(db, [account.id])).get(account.id, [])
-    ]
-    item.has_foundry = bool(item.foundry_models)
-    item.quota_watch = payload.enabled
-    item.incubation = bool(account.incubation)
-    return item
+    return await _public_account(db, account)
+
+
+@router.post("/{account_id}/banned", response_model=AccountResponse)
+async def set_account_banned(account_id: int, payload: AccountBannedRequest, db: AsyncSession = Depends(get_db)):
+    from app.services.join_enrollee_service import EnrolleeError, set_owner_banned
+
+    account = await AccountRepository(db).get(account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    try:
+        await set_owner_banned(db, account.owner_tag, account.group_tag, payload.banned)
+    except EnrolleeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _public_account(db, account)
 
 
 @router.post("/{account_id}/redeploy")
-async def redeploy_account(account_id: int, service: AccountService = Depends(_service)):
+async def redeploy_account(
+    account_id: int,
+    service: AccountService = Depends(_service),
+    db: AsyncSession = Depends(get_db),
+):
+    account = await _load_account(db, account_id)
+    await _refuse_banned(db, account)
     try:
         return await service.queue_redeploy(account_id)
     except AccountNotFoundError as exc:
@@ -291,15 +344,21 @@ async def discover_account_deployments(
 
 
 @router.patch("/{account_id}", response_model=AccountResponse)
-async def update_account(account_id: int, payload: AccountUpdateRequest, service: AccountService = Depends(_service)):
+async def update_account(
+    account_id: int,
+    payload: AccountUpdateRequest,
+    service: AccountService = Depends(_service),
+    db: AsyncSession = Depends(get_db),
+):
     try:
-        return await service.update_account(account_id, payload)
+        account = await service.update_account(account_id, payload)
     except AccountNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except DuplicateAccountError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AccountValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _public_account(db, account)
 
 
 @router.delete("/{account_id}")

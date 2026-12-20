@@ -68,3 +68,12 @@ class EnableBlocked(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(NewApiError) as ctx:
                 await _set_gateway_status_locked(session, 11, 1, None)
         self.assertIn("blocked", str(ctx.exception).lower())
+
+    async def test_refuses_banned_enable(self):
+        account = _account(blocked=False, banned=True, owner_tag="Shaurya", group_tag="sb", new_api_status=2)
+        session = AsyncMock()
+        repo = SimpleNamespace(get=AsyncMock(return_value=account))
+        with patch("app.services.new_api_service.AccountRepository", return_value=repo):
+            with self.assertRaises(NewApiError) as ctx:
+                await _set_gateway_status_locked(session, 11, 1, None)
+        self.assertIn("banned", str(ctx.exception).lower())

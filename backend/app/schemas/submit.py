@@ -77,6 +77,7 @@ class PendingRequestPublic(BaseModel):
     grant_tier: str | None = None
     incubation: bool = False
     can_start_incubation: bool = False
+    banned: bool = False
 
 
 class PendingGrantSummary(BaseModel):

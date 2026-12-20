@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 _gateway_lock = asyncio.Lock()
 
 
+async def _owner_is_banned(session: AsyncSession, account: ProviderAccount) -> bool:
+    from app.services.join_enrollee_service import account_banned
+
+    return await account_banned(session, account)
+
+
 class NewApiError(RuntimeError):
     pass
 
@@ -433,6 +439,13 @@ async def set_account_channel_status(
             raise NewApiError("Account not found")
         if status == 1 and bool(getattr(account, "blocked", False)):
             raise NewApiError("This account is blocked. Unblock it on Alerts before enabling.")
+        if status == 1 and (
+            bool(getattr(account, "banned", False))
+            or await _owner_is_banned(session, account)
+        ):
+            from app.services.join_enrollee_service import banned_detail
+
+            raise NewApiError(banned_detail(getattr(account, "owner_tag", None), getattr(account, "group_tag", None)))
         gateway = next((item for item in gateways() if item.label == gateway_label), None)
         if gateway is None:
             raise NewApiError(f"Gateway {gateway_label} is not configured")
@@ -472,6 +485,13 @@ async def _set_gateway_status_locked(
         raise NewApiError("Account not found")
     if status == 1 and bool(getattr(account, "blocked", False)):
         raise NewApiError("This account is blocked. Unblock it on Alerts before enabling.")
+    if status == 1 and (
+        bool(getattr(account, "banned", False))
+        or await _owner_is_banned(session, account)
+    ):
+        from app.services.join_enrollee_service import banned_detail
+
+        raise NewApiError(banned_detail(getattr(account, "owner_tag", None), getattr(account, "group_tag", None)))
     key = _account_key(account)
     if not key:
         raise NewApiError("Account has no endpoint to match against")

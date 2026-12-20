@@ -128,3 +128,10 @@ class RotateApiKey(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(AccountValidationError) as ctx:
                 await service.rotate_api_key(account.id)
         self.assertIn("403", str(ctx.exception))
+
+    async def test_rotate_refuses_banned(self):
+        account = _account(banned=True, owner_tag="Mayank", group_tag="vcs")
+        service = self._service(account)
+        with self.assertRaises(AccountValidationError) as ctx:
+            await service.rotate_api_key(account.id)
+        self.assertIn("banned", str(ctx.exception).lower())

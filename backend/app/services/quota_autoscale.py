@@ -158,7 +158,7 @@ def select_gpt_upgrade_accounts(
     seen: set[tuple[str, str]] = set()
     deployed = {host.strip().lower() for host in classic_hosts | sol_hosts if host and host.strip()}
     for portal in portals:
-        if portal.blocked:
+        if portal.blocked or getattr(portal, "banned", False):
             continue
         host = (portal.resource_name or "").strip().lower()
         key = ((portal.subscription_id or "").strip().lower(), host)
@@ -185,6 +185,8 @@ def select_autoscale_targets(
     out: list[AutoscaleCandidate] = []
     seen: set[tuple[str, str]] = set()
     for portal in portals:
+        if getattr(portal, "blocked", False) or getattr(portal, "banned", False):
+            continue
         if not is_kimi_k3_account(portal) or not is_newapi_enabled(portal):
             continue
         key = _target_key(portal)
@@ -466,8 +468,9 @@ async def run_auto_quota_upgrades() -> dict[str, int]:
     gpt = {"checked": 0, "upgraded": 0, "failed": 0}
     try:
         async with SessionLocal() as session:
+            portals = await AccountRepository(session).list_all()
             targets = select_autoscale_targets(
-                await AccountRepository(session).list_all(),
+                portals,
                 await list_service_principals(session),
             )
             if not targets:

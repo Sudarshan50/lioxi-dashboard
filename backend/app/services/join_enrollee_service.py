@@ -249,3 +249,78 @@ async def set_enrollee_banned(session: AsyncSession, enrollee_id: int, banned: b
     await session.commit()
     await session.refresh(row)
     return row
+
+
+def banned_key(owner: str | None, group: str | None) -> tuple[str, str] | None:
+    tag = (owner or "").strip().lower()
+    if not tag:
+        return None
+    return tag, normalize_group(group)
+
+
+def is_banned_owner(keys: set[tuple[str, str]], owner: str | None, group: str | None) -> bool:
+    key = banned_key(owner, group)
+    return key is not None and key in keys
+
+
+def banned_detail(owner: str | None, group: str | None) -> str:
+    name = (owner or "").strip() or "This name"
+    return f"{name} is banned from {group_label(group)}."
+
+
+async def banned_keys(session: AsyncSession) -> set[tuple[str, str]]:
+    await ensure_enrollees_seeded(session)
+    rows = await session.execute(
+        select(JoinEnrollee.name, JoinEnrollee.group_tag).where(JoinEnrollee.banned.is_(True))
+    )
+    keys: set[tuple[str, str]] = set()
+    for name, group in rows.all():
+        key = banned_key(name, group)
+        if key is not None:
+            keys.add(key)
+    return keys
+
+
+async def owner_banned(session: AsyncSession, owner: str | None, group: str | None) -> bool:
+    if not (owner or "").strip():
+        return False
+    row = await get_enrollee(session, (owner or "").strip(), group)
+    return bool(row is not None and row.banned)
+
+
+async def account_banned(session: AsyncSession, account: ProviderAccount) -> bool:
+    return await owner_banned(session, account.owner_tag, account.group_tag)
+
+
+async def attach_account_banned(session: AsyncSession, accounts: list[ProviderAccount]) -> None:
+    keys = await banned_keys(session)
+    for account in accounts:
+        account.banned = is_banned_owner(keys, account.owner_tag, account.group_tag)
+
+
+async def set_owner_banned(
+    session: AsyncSession, owner: str | None, group: str | None, banned: bool
+) -> JoinEnrollee:
+    name = normalize_enrollee_name(owner)
+    tag = normalize_group(group)
+    row = await get_enrollee(session, name, tag)
+    if row is None:
+        if not banned:
+            raise EnrolleeError(f"{name} is not on the {group_label(tag)} list.")
+        row = JoinEnrollee(name=name, group_tag=tag, banned=True)
+        session.add(row)
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            row = await get_enrollee(session, name, tag)
+            if row is None:
+                raise EnrolleeError(f"Could not ban {name}.") from None
+            row.banned = True
+            await session.commit()
+        await session.refresh(row)
+        return row
+    row.banned = bool(banned)
+    await session.commit()
+    await session.refresh(row)
+    return row

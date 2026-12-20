@@ -1600,6 +1600,10 @@ async def enqueue_approve(
 
     if incubation_start_active(row.id):
         raise SubmitError("Incubation is starting for this submit. Wait for it to finish.")
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(db, row.person_associated, row.group_tag):
+        raise SubmitError(banned_detail(row.person_associated, row.group_tag))
     problem = _can_approve_row(row, retry=retry or row.status == STATUS_FAILED)
     if problem:
         raise SubmitError(problem)
@@ -1846,6 +1850,13 @@ async def execute_approve(
             keep_network=True,
             error_kind=ERROR_KIND_DEPLOY,
         )
+        return []
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(db, row.person_associated, row.group_tag):
+        row.status = STATUS_PENDING
+        row.error_message = banned_detail(row.person_associated, row.group_tag)
+        await db.commit()
         return []
 
     secret = get_secret_box().decrypt(row.client_secret_encrypted)

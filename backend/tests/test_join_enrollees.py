@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock, patch
 
 from app.services.join_enrollee_service import (
     EnrolleeError,
+    banned_detail,
     ensure_enrollee_for_submit,
+    is_banned_owner,
     normalize_auto_approve,
     normalize_enrollee_name,
 )
@@ -23,6 +25,14 @@ class JoinEnrolleeNames(unittest.TestCase):
             normalize_enrollee_name("")
         with self.assertRaises(EnrolleeError):
             normalize_enrollee_name("   ")
+
+    def test_banned_tag_matches_name_and_group(self):
+        keys = {("shaurya", "sb")}
+        self.assertTrue(is_banned_owner(keys, "Shaurya", "sb"))
+        self.assertFalse(is_banned_owner(keys, "Shaurya", "vcs"))
+        self.assertFalse(is_banned_owner(keys, "Arif", "sb"))
+        self.assertFalse(is_banned_owner(keys, "", "sb"))
+        self.assertEqual(banned_detail("Shaurya", "sb"), "Shaurya is banned from SB.")
 
 
 class SubmitEnrolleeEmptyName(unittest.IsolatedAsyncioTestCase):

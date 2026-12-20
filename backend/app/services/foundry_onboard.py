@@ -823,7 +823,7 @@ async def _raise_watched_accounts(session: AsyncSession, account_ids: set[int] |
     accounts = [
         row
         for row in await AccountRepository(session).list_all()
-        if row.quota_watch and not row.blocked and (account_ids is None or row.id in account_ids)
+        if row.quota_watch and not row.blocked and not getattr(row, "banned", False) and (account_ids is None or row.id in account_ids)
     ]
     emails = await emails_by_subscription(session)
     upgraded = 0
