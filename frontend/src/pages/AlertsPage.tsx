@@ -146,6 +146,7 @@ function matchesAlertSearch(item: AlertStateItem, rawQuery: string): boolean {
       item.gateway,
       item.exhausted ? "at cap" : "",
       item.blocked ? "blocked" : "",
+      item.banned ? "banned" : "",
       item.alert_level >= 100 && item.exhausted && item.exhausted_reason === "overspent" ? "auto-disabled" : "",
     ]
       .filter(Boolean)
@@ -934,6 +935,11 @@ export default function AlertsPage() {
                             {channel?.role === "gpt" && <StatusPill tone="violet">GPT</StatusPill>}
                             {(channel ? channel.gateway : item.gateway) && !channelOn && (
                               <StatusPill tone="amber">disabled</StatusPill>
+                            )}
+                            {lead && item.banned && (
+                              <StatusPill tone="red" title="Banned — will not be enabled until unbanned">
+                                banned
+                              </StatusPill>
                             )}
                             {lead && item.blocked && (
                               <StatusPill tone="red" title="Blocked — will not be enabled until unblocked">

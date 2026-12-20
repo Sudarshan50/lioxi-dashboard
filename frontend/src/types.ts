@@ -62,6 +62,7 @@ export interface Account {
   payable_settled_at?: string | null;
   at_cap_manual?: boolean;
   blocked?: boolean;
+  banned?: boolean;
   gpt_deployed?: boolean;
   channel_cards?: ChannelCard[];
   has_api_key?: boolean;
@@ -213,6 +214,7 @@ export interface AlertStateItem {
   exhausted_reason: "overspent" | "manual" | null;
   at_cap_manual?: boolean;
   blocked?: boolean;
+  banned?: boolean;
   alert_level: number;
   payable_settled?: boolean;
   payable_settled_at?: string | null;
@@ -571,6 +573,7 @@ export interface PendingSubmitRequest {
   grant_tier?: "1k" | "10k" | "other" | null;
   incubation?: boolean;
   can_start_incubation?: boolean;
+  banned?: boolean;
 }
 
 export interface PendingGrantSummary {
@@ -704,6 +707,7 @@ export interface GptAccountRow {
   new_api_name: string;
   new_api_status: number | null;
   blocked: boolean;
+  banned?: boolean;
   grant_tier: "" | "1k" | "10k";
   kimi_live: boolean;
   gpt_deployed: boolean;

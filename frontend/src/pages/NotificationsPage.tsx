@@ -132,10 +132,11 @@ function IncubationRow({ account }: { account: Account }) {
           <p className="truncate text-sm font-medium text-gray-100">{account.name}</p>
           {account.owner_tag && <Badge tone="info">{account.owner_tag}</Badge>}
           <Badge tone="warning">Incubation</Badge>
+          {account.banned && <Badge tone="error">Banned</Badge>}
         </div>
         <p className="truncate text-xs text-gray-500">{account.email || account.resource_name || "—"}</p>
       </div>
-      {!readOnly && (
+      {!readOnly && !account.banned && (
         <Button
           variant="secondary"
           className="shrink-0 px-3 py-1.5 text-xs"
@@ -170,6 +171,7 @@ function WatchRow({ account }: { account: Account }) {
           <p className="truncate text-sm font-medium text-gray-100">{account.name}</p>
           {account.owner_tag && <Badge tone="info">{account.owner_tag}</Badge>}
           {account.incubation && <Badge tone="warning">Incubation</Badge>}
+          {account.banned && <Badge tone="error">Banned</Badge>}
         </div>
         <p className="truncate text-xs text-gray-500">{account.email || account.resource_name || "—"}</p>
       </div>
@@ -179,7 +181,7 @@ function WatchRow({ account }: { account: Account }) {
           role="switch"
           aria-label={`Watch ${account.name}`}
           aria-checked={enabled}
-          disabled={watch.isPending}
+          disabled={watch.isPending || (Boolean(account.banned) && !enabled)}
           onClick={() => void toggle()}
           className="shrink-0 rounded-full p-0.5"
         >

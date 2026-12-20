@@ -65,6 +65,10 @@ export function useSetEnrolleeBanned() {
         if (!current) return current;
         return { ...current, names: current.names.map((item) => (item.id === row.id ? row : item)) };
       });
+      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["pending-submits"] });
+      void queryClient.invalidateQueries({ queryKey: ["gpt-accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["alerts"] });
     },
   });
 }

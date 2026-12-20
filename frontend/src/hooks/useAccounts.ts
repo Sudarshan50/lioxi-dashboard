@@ -103,6 +103,21 @@ export function useTestAccount() {
   });
 }
 
+export function useSetAccountBanned() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ accountId, banned }: { accountId: number; banned: boolean }) =>
+      (await apiClient.post<Account>(`/api/accounts/${accountId}/banned`, { banned })).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["ban-settings"] });
+      queryClient.invalidateQueries({ queryKey: ["pending-submits"] });
+      queryClient.invalidateQueries({ queryKey: ["gpt-accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["alerts"] });
+    },
+  });
+}
+
 export function useRevealAccountApiKey() {
   return useMutation({
     mutationFn: async (accountId: number) =>

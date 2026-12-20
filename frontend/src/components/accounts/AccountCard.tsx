@@ -1,4 +1,4 @@
-import { Check, Copy, Eye, EyeOff, KeyRound, Pencil, PlugZap, Power, RefreshCw, Rocket, Trash2, X } from "lucide-react";
+import { Ban, Check, Copy, Eye, EyeOff, KeyRound, Pencil, PlugZap, Power, RefreshCw, Rocket, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -19,7 +19,7 @@ import OwnerTagField from "@/components/accounts/OwnerTagField";
 import Badge from "@/components/ui/Badge";
 import BlockedBadge from "@/components/ui/BlockedBadge";
 import GroupBadge from "@/components/ui/GroupBadge";
-import { JoinGroup, normalizeGroup } from "@/lib/joinGroup";
+import { JoinGroup, groupLabel, normalizeGroup } from "@/lib/joinGroup";
 import Button from "@/components/ui/Button";
 import { usePortalReadOnly } from "@/context/ArchiveContext";
 import Card from "@/components/ui/Card";
@@ -35,6 +35,7 @@ import {
   useRotateAccountApiKey,
   useSetChannelStatus,
   useSetGatewayStatus,
+  useSetAccountBanned,
   useSyncAccount,
   useTestAccount,
   useUpdateAccount,
@@ -57,6 +58,7 @@ export default function AccountCard({
 }) {
   const readOnly = usePortalReadOnly();
   const testAccount = useTestAccount();
+  const setBanned = useSetAccountBanned();
   const syncAccount = useSyncAccount();
   const rotateKey = useRotateAccountApiKey();
   const redeployAccount = useRedeployAccount();
@@ -70,6 +72,7 @@ export default function AccountCard({
   const { data: models } = useModels();
   const { data: registeredModels } = useRegisteredModels();
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [testOk, setTestOk] = useState<boolean | null>(null);
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [nameDraft, setNameDraft] = useState(account.name);
@@ -127,13 +130,40 @@ export default function AccountCard({
   async function handleTest() {
     setError(null);
     setTestResult(null);
+    setTestOk(null);
     try {
       const result = await testAccount.mutateAsync(account.id);
-      setTestResult(
-        result.status === "ok" ? result.detail || "Connection OK" : result.detail ?? "Connection failed."
-      );
+      const ok = result.status === "ok";
+      setTestOk(ok);
+      setTestResult(ok ? result.detail || "The model replied." : result.detail ?? "The model did not reply.");
     } catch (err: any) {
+      setTestOk(false);
       setError(err?.response?.data?.detail ?? "Could not test this account.");
+    }
+  }
+
+  async function handleBan() {
+    const name = (account.owner_tag ?? "").trim();
+    if (!name) {
+      setError("Add a name tag before banning this account.");
+      return;
+    }
+    const group = groupLabel(account.group_tag);
+    const next = !account.banned;
+    if (
+      !window.confirm(
+        next
+          ? `Ban ${name} from ${group}? Their accounts will show Banned, and Join, deploy, incubation, and quota upgrades will stay off.`
+          : `Unban ${name} from ${group}?`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      await setBanned.mutateAsync({ accountId: account.id, banned: next });
+    } catch (err: any) {
+      setError(err?.response?.data?.detail ?? `Could not ${next ? "ban" : "unban"} ${name}.`);
     }
   }
 
@@ -184,12 +214,14 @@ export default function AccountCard({
     }
     setError(null);
     setTestResult(null);
+    setTestOk(null);
     try {
       const done = await redeployAccount.mutateAsync(account.id);
       const stack = done.result?.account_name;
       const proxy = done.result?.new_api_name || channel;
       const enabled = done.result?.new_api_status === 1;
       setError(null);
+      setTestOk(true);
       setTestResult(
         [
           stack ? `Redeployed to ${stack}` : `Redeploy finished for ${account.name}`,
@@ -211,9 +243,11 @@ export default function AccountCard({
     }
     setError(null);
     setTestResult(null);
+    setTestOk(null);
     try {
       const result = await rotateKey.mutateAsync(account.id);
       setApiKey(result.api_key);
+      setTestOk(!result.new_api_error);
       setTestResult(
         result.new_api_error
           ? `Rotated the API key. NewAPI update failed: ${result.new_api_error}`
@@ -678,6 +712,11 @@ export default function AccountCard({
                     GPT
                   </Badge>
                 )}
+                {account.banned && (
+                  <Badge tone="error" className="shrink-0" title="Banned — Join, deploy, incubation, and quota upgrades stay off until unbanned">
+                    Banned
+                  </Badge>
+                )}
                 {account.blocked && <BlockedBadge />}
                 {lead && !readOnly && (
                   <button type="button" onClick={startEditing} className="text-gray-600 hover:text-gray-300" aria-label="Edit account">
@@ -690,7 +729,7 @@ export default function AccountCard({
                   {focusedChannel?.name || account.new_api_name}
                 </p>
               )}
-              {lead && !readOnly && (tier === "10k" || tier === "1k") && (
+              {lead && !readOnly && !account.banned && (tier === "10k" || tier === "1k") && (
                 <Link
                   to={`/deploy-gpt?account=${account.id}`}
                   className="mt-0.5 inline-flex text-[11px] font-medium text-teal-300 hover:text-teal-100"
@@ -716,7 +755,7 @@ export default function AccountCard({
                     const unknown = status == null;
                     const isPending =
                       (setGatewayStatus.isPending || setChannelStatus.isPending) && pendingPortal === portal;
-                    const enableBlocked = Boolean(account.blocked) && !enabled;
+                    const enableBlocked = (Boolean(account.blocked) || Boolean(account.banned)) && !enabled;
                     return (
                       <button
                         key={portal}
@@ -727,7 +766,9 @@ export default function AccountCard({
                           unknown
                             ? `${portal} status unknown — wait for the next NewAPI sync`
                             : enableBlocked
-                              ? "Unblock this account on Alerts before enabling"
+                              ? account.banned
+                                ? "Unban this name before enabling"
+                                : "Unblock this account on Alerts before enabling"
                               : `${enabled ? "Disable" : "Enable"} ${focusedChannel?.name || `the ${portal} channel`}`
                         }
                         className={
@@ -823,8 +864,10 @@ export default function AccountCard({
             </p>
             {error && <p className="break-words text-xs text-red-400">{error}</p>}
             {account.last_sync_error && <p className="break-words text-xs text-red-400">{account.last_sync_error}</p>}
-            {testResult && <p className="break-words text-xs text-accent">{testResult}</p>}
-            {lead && <FoundryQuotaPanel account={account} readOnly={readOnly} />}
+            {testResult && (
+              <p className={`break-words text-xs ${testOk ? "text-accent" : "text-red-400"}`}>{testResult}</p>
+            )}
+            {lead && <FoundryQuotaPanel account={account} readOnly={readOnly || Boolean(account.banned)} />}
             {!readOnly && (
             <div className="mt-2 flex flex-wrap gap-2">
               <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={handleTest} isLoading={testAccount.isPending}>
@@ -837,6 +880,18 @@ export default function AccountCard({
                 <Button
                   variant="secondary"
                   className="px-3 py-1.5 text-xs"
+                  onClick={handleBan}
+                  isLoading={setBanned.isPending}
+                  disabled={!account.owner_tag}
+                  title={account.owner_tag ? undefined : "Add a name tag before banning"}
+                >
+                  <Ban size={14} /> {account.banned ? "Unban" : "Ban"}
+                </Button>
+              )}
+              {lead && !account.banned && (
+                <Button
+                  variant="secondary"
+                  className="px-3 py-1.5 text-xs"
                   onClick={handleRotateKey}
                   isLoading={rotateKey.isPending}
                   title="Regenerate the Foundry API key and update NewAPI"
@@ -844,7 +899,7 @@ export default function AccountCard({
                   <KeyRound size={14} /> Rotate keys
                 </Button>
               )}
-              {lead && resourceMissing(account.last_sync_error) && (
+              {lead && !account.banned && resourceMissing(account.last_sync_error) && (
                 <Button
                   variant="secondary"
                   className="px-3 py-1.5 text-xs"

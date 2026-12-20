@@ -87,7 +87,7 @@ function SubmitCard({
   const inFlight = row.status === "creating_sp" || row.status === "approving";
   const canDecline =
     row.status === "pending_approval" || row.status === "failed" || row.status === "creating_sp";
-  const canApprove = !inFlight && !rolesFailed && Boolean(row.can_retry_deploy && onApprove);
+  const canApprove = !inFlight && !rolesFailed && !row.banned && Boolean(row.can_retry_deploy && onApprove);
   const badge = approvalBadge(row);
   const pendingSince = row.created_at || null;
   const attempts = row.deploy_attempts ?? [];
@@ -108,6 +108,11 @@ function SubmitCard({
               </Badge>
             )}
             <GroupBadge group={row.group_tag} />
+            {row.banned && (
+              <Badge tone="error" className="shrink-0" title="This name is banned">
+                Banned
+              </Badge>
+            )}
             <Badge tone={badge.tone} className={inFlight ? "animate-pulse" : undefined}>
               {badge.label}
             </Badge>
@@ -164,9 +169,9 @@ function SubmitCard({
           </div>
         )}
       </dl>
-      {!readOnly && (canDecline || canApprove || (row.incubation && onInvoke) || (row.can_start_incubation && onStartIncubation)) && (
+      {!readOnly && (canDecline || canApprove || (!row.banned && row.incubation && onInvoke) || (!row.banned && row.can_start_incubation && onStartIncubation)) && (
         <div className="flex flex-wrap justify-end gap-2">
-          {row.can_start_incubation && onStartIncubation && (
+          {!row.banned && row.can_start_incubation && onStartIncubation && (
             <Button
               variant="secondary"
               className="px-3 py-1.5 text-xs"
@@ -186,7 +191,7 @@ function SubmitCard({
               Start incubation
             </Button>
           )}
-          {row.incubation && onInvoke && (
+          {!row.banned && row.incubation && onInvoke && (
             <Button
               variant="secondary"
               className="px-3 py-1.5 text-xs"
@@ -470,6 +475,7 @@ export default function PendingPage() {
     [allRows, groupFilter]
   );
   const waiting = useMemo(() => rows.filter((row) => row.status === "pending_approval"), [rows]);
+  const approvable = useMemo(() => waiting.filter((row) => row.can_retry_deploy && !row.banned), [waiting]);
   const inflight = useMemo(
     () => rows.filter((row) => row.status === "creating_sp" || row.status === "approving"),
     [rows]
@@ -491,7 +497,7 @@ export default function PendingPage() {
   };
   const grantsLoaded = grantSummary.fetched > 0;
   const busy = submitting || reject.isPending || decliningAll;
-  const incubatable = useMemo(() => rows.filter((row) => row.can_start_incubation), [rows]);
+  const incubatable = useMemo(() => rows.filter((row) => row.can_start_incubation && !row.banned), [rows]);
   const empty =
     !list.isLoading && waiting.length === 0 && inflight.length === 0 && failedRows.length === 0 && approvedRows.length === 0;
 
@@ -673,7 +679,7 @@ export default function PendingPage() {
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-gray-100">Ready to approve</h2>
               <Badge tone="info">{waiting.length}</Badge>
-              {!readOnly && (waiting.length > 0 || incubatable.length > 0) && (
+              {!readOnly && (approvable.length > 0 || incubatable.length > 0) && (
                 <div className="ml-auto flex flex-wrap items-center gap-2">
                   {incubatable.length > 0 && (
                     <Button
@@ -686,14 +692,14 @@ export default function PendingPage() {
                       Start incubation ({incubatable.length})
                     </Button>
                   )}
-                  {waiting.length > 0 && (
+                  {approvable.length > 0 && (
                     <Button
                       className="px-3 py-1.5 text-xs"
                       disabled={busy || startingIds.length > 0 || rows.some((row) => row.incubation_starting)}
                       isLoading={submitting}
                       onClick={() => void approveBatch()}
                     >
-                      Approve all ({waiting.length})
+                      Approve all ({approvable.length})
                     </Button>
                   )}
                 </div>

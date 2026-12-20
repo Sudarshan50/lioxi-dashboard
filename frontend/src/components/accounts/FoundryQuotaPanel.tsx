@@ -165,6 +165,11 @@ export default function FoundryQuotaPanel({
                   {account.owner_tag}
                 </Badge>
               )}
+              {account.banned && (
+                <Badge tone="error" className="shrink-0">
+                  Banned
+                </Badge>
+              )}
             </span>
           ) : (
             <span className="block text-[11px] font-medium uppercase tracking-[0.12em] text-gray-500">Model quota</span>
@@ -184,6 +189,7 @@ export default function FoundryQuotaPanel({
           <p className="text-sm text-gray-400">
             {summary}
             {account.quota_watch ? " · watching TPM/RPM" : ""}
+            {account.banned ? " · Banned" : ""}
           </p>
           {!readOnly && failed.length > 0 && (
             <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => void retryFailed()} isLoading={retry.isPending}>

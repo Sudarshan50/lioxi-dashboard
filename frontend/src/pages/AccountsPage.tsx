@@ -57,7 +57,7 @@ type AccountSort =
   | "location"
   | "created";
 
-type GatewayFilter = "all" | "enabled" | "o1" | "o2" | "both" | "disabled" | "blocked" | "none";
+type GatewayFilter = "all" | "enabled" | "o1" | "o2" | "both" | "disabled" | "blocked" | "banned" | "none";
 type GrantFilter = "all" | "1k" | "10k";
 
 export default function AccountsPage() {
@@ -388,6 +388,7 @@ export default function AccountsPage() {
                 <option value="o2">On O2</option>
                 <option value="disabled">Disabled</option>
                 <option value="blocked">Blocked</option>
+                <option value="banned">Banned</option>
                 <option value="none">No NewAPI match</option>
               </Select>
               <Select id="account-sort" label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as AccountSort)}>
@@ -543,6 +544,7 @@ function matchesAccountSearch(account: Account, rawQuery: string, groupNames: st
       account.new_api_tag,
       account.new_api_gateway,
       account.blocked ? "blocked" : "",
+      account.banned ? "banned" : "",
       account.has_foundry ? "foundry" : "",
       ...(account.foundry_models ?? []).map((model) => model.model_name),
       ...groupNames,
@@ -571,6 +573,7 @@ function matchesGatewayFilter(account: Account, filter: GatewayFilter): boolean 
   if (filter === "o1") return labels.has("O1");
   if (filter === "o2") return labels.has("O2");
   if (filter === "blocked") return Boolean(account.blocked);
+  if (filter === "banned") return Boolean(account.banned);
   return account.new_api_status != null && account.new_api_status !== 1;
 }
 

@@ -171,7 +171,7 @@ export default function DeployGptPage() {
 
   useEffect(() => {
     if (selected != null || !accounts.data?.length) return;
-    const live = accounts.data.find((row) => row.kimi_live) ?? accounts.data.find((row) => row.new_api_status === 1 && !row.blocked);
+    const live = accounts.data.find((row) => row.kimi_live) ?? accounts.data.find((row) => row.new_api_status === 1 && !row.blocked && !row.banned);
     setSelected((live ?? accounts.data[0]).id);
   }, [accounts.data, selected]);
 
@@ -236,7 +236,7 @@ export default function DeployGptPage() {
   }, [accounts.data, query, tier]);
 
   const busy = Boolean(job.data?.running) || start.isPending;
-  const eligibleVisible = visibleAccounts.filter((row) => !row.blocked && !(row.gpt_deployed && row.gpt_61_deployed));
+  const eligibleVisible = visibleAccounts.filter((row) => !row.blocked && !row.banned && !(row.gpt_deployed && row.gpt_61_deployed));
   const hiddenPicked = picked.filter((id) => !visibleAccounts.some((row) => row.id === id)).length;
 
   function choose(id: number) {
@@ -347,7 +347,7 @@ export default function DeployGptPage() {
                 const hasSol = row.gpt_61_deployed;
                 const hasStack = row.gpt_deployed;
                 const done = hasSol && hasStack;
-                const live = row.new_api_status === 1 && !row.blocked;
+                const live = row.new_api_status === 1 && !row.blocked && !row.banned;
                 return (
                   <div
                     key={row.id}
@@ -360,7 +360,7 @@ export default function DeployGptPage() {
                       className="mt-1"
                       aria-label={`Select ${row.name}`}
                       checked={picked.includes(row.id)}
-                      disabled={busy || row.blocked || done}
+                      disabled={busy || row.blocked || row.banned || done}
                       onChange={() => toggleAccount(row.id)}
                     />
                     <button type="button" onClick={() => choose(row.id)} className="min-w-0 flex-1 text-left">
@@ -371,7 +371,7 @@ export default function DeployGptPage() {
                           {row.kimi_live && <span className="shrink-0 text-[10px] text-emerald-300">kimi</span>}
                         </span>
                         <span className={`shrink-0 text-[10px] ${done || hasSol || hasStack || live ? "text-emerald-300" : "text-gray-500"}`}>
-                          {row.blocked ? "blocked" : done ? "gpt" : hasSol ? "6.1" : hasStack ? "stack" : live ? "live" : "off"}
+                          {row.banned ? "banned" : row.blocked ? "blocked" : done ? "gpt" : hasSol ? "6.1" : hasStack ? "stack" : live ? "live" : "off"}
                         </span>
                       </span>
                       <span className="mt-0.5 block truncate text-[11px] text-gray-500">
