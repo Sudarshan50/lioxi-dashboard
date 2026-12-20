@@ -505,11 +505,11 @@ class AccountService:
         if not models:
             return {"status": "error", "detail": "No deployed model is available to chat."}
         raw = await asyncio.gather(
-            *[self._chat_model(account.endpoint or "", api_key, name, kimi) for name, kimi in models],
+            *[self._chat_model(account.endpoint or "", api_key, name, kimi) for name, kimi, _store in models],
             return_exceptions=True,
         )
         results: list[tuple[bool, str]] = []
-        for (name, _kimi), item in zip(models, raw, strict=True):
+        for (name, _kimi, _store), item in zip(models, raw, strict=True):
             if isinstance(item, Exception):
                 results.append((False, f"{name} chat failed. {str(item)[:160]}"))
             else:
@@ -518,7 +518,7 @@ class AccountService:
         failed = [detail for ok, detail in results if not ok]
         if failed:
             return {"status": "error", "detail": " ".join(failed)}
-        names = ", ".join(name for name, _kimi in models)
+        names = ", ".join(name for name, _kimi, _store in models)
         return {"status": "ok", "detail": f"{names} replied."}
 
     async def _account_api_key(self, account: ProviderAccount) -> str:
@@ -542,15 +542,15 @@ class AccountService:
         fetched, _error = await self._fetch_and_store_foundry_key(account)
         return (fetched or "").strip()
 
-    async def _deployed_chat_models(self, account: ProviderAccount) -> list[tuple[str, bool]]:
+    async def _deployed_chat_models(self, account: ProviderAccount) -> list[tuple[str, bool, str]]:
         from app.services.foundry_onboard import _is_kimi
         from app.services.foundry_store import list_for_accounts
 
         summaries = await list_for_accounts(self._account_repository._session, [account.id])
         deployed = [
-            (row.model_name, _is_kimi(row.model_name, row.model_format))
+            (row.model_name, _is_kimi(row.model_name, row.model_format), row.model_name)
             for row in summaries.get(account.id, [])
-            if (row.state or "").lower() == "succeeded" and row.model_name
+            if (row.state or "").lower() == "succeeded" and row.model_name and _chat_deployment(row.model_name, row.model_name)
         ]
         if deployed:
             return deployed
@@ -559,12 +559,12 @@ class AccountService:
             live = await provider.list_deployments(self._credentials_for(account), account.resource_id)
         except Exception:
             return []
-        found: list[tuple[str, bool]] = []
+        found: list[tuple[str, bool, str]] = []
         for item in live or []:
             name = str(getattr(item, "name", None) or "")
             model_name = str(getattr(item, "model_name", None) or name)
             if name and _chat_deployment(name, model_name):
-                found.append((name, _is_kimi(model_name, None)))
+                found.append((name, _is_kimi(model_name, None), model_name))
         return found
 
     async def _chat_model(self, endpoint: str, api_key: str, model_name: str, kimi: bool) -> tuple[bool, str]:
@@ -612,14 +612,14 @@ class AccountService:
     async def _store_chat_results(
         self,
         account_id: int,
-        models: list[tuple[str, bool]],
+        models: list[tuple[str, bool, str]],
         results: list[tuple[bool, str]],
     ) -> None:
         from app.services.foundry_store import list_for_accounts
 
         session = self._account_repository._session
         rows = (await list_for_accounts(session, [account_id])).get(account_id, [])
-        by_name = {name: result for (name, _kimi), result in zip(models, results, strict=True)}
+        by_name = {store: result for (_name, _kimi, store), result in zip(models, results, strict=True)}
         changed = False
         for row in rows:
             result = by_name.get(row.model_name)

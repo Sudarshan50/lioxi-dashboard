@@ -489,6 +489,19 @@ async def prepare_accounts(
     return accounts
 
 
+async def _refuse_banned_payloads(session: AsyncSession | None, accounts: list[dict[str, str]]) -> None:
+    if session is None:
+        return
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    await hydrate_group_tags(accounts, session)
+    for account in accounts:
+        person = account.get("person_associated")
+        group = account.get("group_tag")
+        if await owner_banned(session, person, group):
+            raise KimiDeployError(banned_detail(person, group))
+
+
 def _resource_identity(item: dict[str, Any]) -> set[str]:
     keys: set[str] = set()
     for field in ("account_name", "resource_name", "azure_openai_endpoint", "endpoint"):
@@ -1127,6 +1140,7 @@ async def deploy_accounts(
 
     accounts = await prepare_accounts(raw_accounts, session, persist=persist_principals)
     await hydrate_group_tags(accounts, session)
+    await _refuse_banned_payloads(session, accounts)
     module = load_deploy_module()
     workers = _job_workers(jobs, len(accounts))
     logger.info("Kimi K3 deploy started for %s account(s), jobs=%s", len(accounts), workers)
@@ -1293,6 +1307,7 @@ async def add_kimi_newapi_channels(
     weight: int = 1,
 ) -> list[KimiDeployResult]:
     accounts = await prepare_accounts(raw_accounts, session)
+    await _refuse_banned_payloads(session, accounts)
     results = await lookup_accounts_inventory(accounts, session)
     for result, account in zip(results, accounts, strict=True):
         if not result.account_name and account.get("account_name"):
@@ -1474,6 +1489,7 @@ async def scale_accounts(
         raise KimiDeployError(status.message)
 
     accounts = await prepare_accounts(raw_accounts, session)
+    await _refuse_banned_payloads(session, accounts)
     module = load_deploy_module()
     if not hasattr(module, "scale_kimi_one"):
         raise KimiDeployError("Deploy script is missing scale_kimi_one.")

@@ -50,6 +50,11 @@ export default function AccountDeploymentGroup({
                 </Badge>
               )}
               <GroupBadge group={account?.group_tag} channel={account?.new_api_name} />
+              {account?.banned && (
+                <Badge tone="error" title="Banned">
+                  Banned
+                </Badge>
+              )}
               {account?.blocked && <BlockedBadge />}
               {portals.map((portal) => {
                 const status = portal === "O1" ? account?.new_api_status_o1 : account?.new_api_status_o2;

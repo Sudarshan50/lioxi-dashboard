@@ -206,8 +206,10 @@ async def incubation_talk(account_id: int, db: AsyncSession = Depends(get_db)):
     result = await talk_account(db, account)
     if not result["ok"]:
         from app.services.incubation_service import remember_incubation_error_for_account
+        from app.services.join_enrollee_service import account_banned
 
-        await remember_incubation_error_for_account(db, account, str(result.get("detail") or "Incubation chat failed."))
+        if not await account_banned(db, account):
+            await remember_incubation_error_for_account(db, account, str(result.get("detail") or "Incubation chat failed."))
         raise HTTPException(status_code=400, detail=result["detail"])
     return result
 

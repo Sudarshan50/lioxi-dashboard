@@ -518,7 +518,7 @@ async def _deploy_stack(
     account: ProviderAccount,
     choice: StackChoice,
 ) -> None:
-    deployed = await _deploy_choice(account, choice)
+    deployed = await _deploy_choice(session, account, choice)
     key = await _list_key(_arm_client(), _credentials(account), account.resource_id)
     for item in deployed:
         if item.get("state") == "succeeded":
@@ -541,6 +541,10 @@ async def _deploy_stack(
 
 async def onboard_submission(session: AsyncSession, row: SpSubmitRequest, secret: str) -> ProviderAccount:
     """Deploy GPT first. If that stack does not finish, try Kimi K3 and then Kimi K3.1 Pro."""
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(session, row.person_associated, row.group_tag):
+        raise FoundryOnboardError(banned_detail(row.person_associated, row.group_tag))
     creds = ProviderCredentials(row.tenant_id or "", row.client_id or "", secret, row.subscription_id or "")
     arm = _arm_client()
     snapshots = await _snapshots(arm, creds, row.subscription_id or "")
@@ -651,13 +655,16 @@ async def _open_foundry_account(
     return await repo.create(account)
 
 
-async def _deploy_choice(account: ProviderAccount, choice: StackChoice) -> list[dict]:
+async def _deploy_choice(session: AsyncSession, account: ProviderAccount, choice: StackChoice) -> list[dict]:
     from app.services.gpt_deploy_service import _catalog_and_usage
+    from app.services.join_enrollee_service import account_banned, banned_detail
 
     located = await _fake(account, choice.region or account.location)
     catalog, usages, _deployments = await _catalog_and_usage(located)
     rows: list[dict] = []
     for name in choice.models:
+        if await account_banned(session, account):
+            raise FoundryOnboardError(banned_detail(account.owner_tag, account.group_tag))
         row = await _deploy_one(located, catalog, usages, name)  # type: ignore[arg-type]
         rows.append(row)
         if row.get("stop"):
@@ -718,6 +725,10 @@ async def adopt_existing(
 
 
 async def deploy_missing(session: AsyncSession, account: ProviderAccount, model_name: str) -> list[dict]:
+    from app.services.join_enrollee_service import account_banned, banned_detail
+
+    if await account_banned(session, account):
+        raise FoundryOnboardError(banned_detail(account.owner_tag, account.group_tag))
     if model_name not in OFFERED_MODELS and model_name not in KIMI_FALLBACK:
         raise FoundryOnboardError("That model is not one of the portal GPT or Kimi models.")
     from app.services.gpt_deploy_service import _catalog_and_usage
@@ -725,6 +736,8 @@ async def deploy_missing(session: AsyncSession, account: ProviderAccount, model_
     catalog, usages, deployments = await _catalog_and_usage(account)
     if model_name in _index_deployments(deployments):
         raise FoundryOnboardError(f"{model_name} is already deployed.")
+    if await account_banned(session, account):
+        raise FoundryOnboardError(banned_detail(account.owner_tag, account.group_tag))
     row = await _deploy_one(account, catalog, usages, model_name)
     if row.get("state") != "succeeded":
         raise FoundryOnboardError(row.get("error") or f"Could not deploy {model_name}.")
@@ -756,6 +769,10 @@ async def deploy_missing(session: AsyncSession, account: ProviderAccount, model_
 async def retry_failed(session: AsyncSession, account: ProviderAccount) -> list[dict]:
     from app.services.foundry_store import list_for_accounts
     from app.services.gpt_deploy_service import _catalog_and_usage
+    from app.services.join_enrollee_service import account_banned, banned_detail
+
+    if await account_banned(session, account):
+        raise FoundryOnboardError(banned_detail(account.owner_tag, account.group_tag))
 
     stored = (await list_for_accounts(session, [account.id])).get(account.id, [])
     previous = {row.model_name: row.state for row in stored}
@@ -767,6 +784,8 @@ async def retry_failed(session: AsyncSession, account: ProviderAccount) -> list[
     live = _index_deployments(deployments)
     rows = []
     for name in failed:
+        if await account_banned(session, account):
+            raise FoundryOnboardError(banned_detail(account.owner_tag, account.group_tag))
         rows.append(await _deploy_one(account, catalog, usages, name, live.get(name)))
         if rows[-1].get("stop"):
             break
@@ -829,6 +848,10 @@ async def _raise_watched_accounts(session: AsyncSession, account_ids: set[int] |
     upgraded = 0
     failed = 0
     for account in accounts:
+        from app.services.join_enrollee_service import account_banned
+
+        if await account_banned(session, account):
+            continue
         try:
             catalog, usages, deployments = await _catalog_and_usage(account)
         except AzureApiError as exc:
@@ -840,6 +863,8 @@ async def _raise_watched_accounts(session: AsyncSession, account_ids: set[int] |
             plan["format"] = current.get("format") or plan.get("format") or "OpenAI"
             if not deployment_needs_raise(current, plan):
                 continue
+            if await account_banned(session, account):
+                break
             before_cap = int(current.get("capacity") or 0)
             before_tpm = int(current.get("tpm") if current.get("tpm") is not None else before_cap * 1000)
             before_rpm = int(current.get("rpm") if current.get("rpm") is not None else before_cap)

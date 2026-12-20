@@ -143,14 +143,20 @@ async def pending_start_incubation(request_id: int, db: AsyncSession = Depends(g
     row = await get_request_by_id(db, request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Pending request not found.")
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(db, row.person_associated, row.group_tag):
+        raise HTTPException(status_code=400, detail=banned_detail(row.person_associated, row.group_tag))
     try:
         return await start_incubation_for_submit(db, row)
     except IncubationError as exc:
-        await remember_incubation_error(db, row, str(exc))
+        if not await owner_banned(db, row.person_associated, row.group_tag):
+            await remember_incubation_error(db, row, str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         detail = str(exc)[:400] or "Incubation failed."
-        await remember_incubation_error(db, row, detail)
+        if not await owner_banned(db, row.person_associated, row.group_tag):
+            await remember_incubation_error(db, row, detail)
         raise HTTPException(status_code=400, detail=detail) from exc
 
 
@@ -162,9 +168,7 @@ async def pending_incubation_talk(request_id: int, db: AsyncSession = Depends(ge
     from app.services.join_enrollee_service import banned_detail, owner_banned
 
     if await owner_banned(db, row.person_associated, row.group_tag):
-        detail = banned_detail(row.person_associated, row.group_tag)
-        await remember_incubation_error(db, row, detail)
-        raise HTTPException(status_code=400, detail=detail)
+        raise HTTPException(status_code=400, detail=banned_detail(row.person_associated, row.group_tag))
     account = await incubation_account_for_submit(db, row.subscription_id, row.client_id)
     if account is None:
         detail = "This pending account is not under incubation."
@@ -172,6 +176,7 @@ async def pending_incubation_talk(request_id: int, db: AsyncSession = Depends(ge
         raise HTTPException(status_code=400, detail=detail)
     result = await talk_account(db, account)
     if not result["ok"]:
-        await remember_incubation_error(db, row, str(result.get("detail") or "Incubation chat failed."))
+        if not await owner_banned(db, row.person_associated, row.group_tag):
+            await remember_incubation_error(db, row, str(result.get("detail") or "Incubation chat failed."))
         raise HTTPException(status_code=400, detail=result["detail"])
     return result

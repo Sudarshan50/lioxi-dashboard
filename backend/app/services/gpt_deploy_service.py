@@ -640,6 +640,8 @@ async def _deploy(session: AsyncSession, account: ProviderAccount, wanted: list[
     except Exception:
         secret = ""
     for name in wanted:
+        if await account_banned(session, account):
+            raise GptDeployError(banned_detail(account.owner_tag, account.group_tag))
         model = select_catalog_model(catalog, name)
         plan = plan_model(model, usages, existing.get(name))
         if not plan["available"]:
@@ -738,6 +740,8 @@ async def raise_deployed_gpt(account: ProviderAccount) -> dict[str, Any]:
     Missing models stay missing. A deployment that is already above the meter
     is not scaled down.
     """
+    if getattr(account, "banned", False):
+        return {"lookup_error": None, "raised": [], "failed": []}
     try:
         catalog, usages, deployments = await _catalog_and_usage(account)
     except AzureApiError as exc:

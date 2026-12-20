@@ -734,7 +734,10 @@ async def start_incubation_for_submit(session: AsyncSession, row) -> dict[str, A
         async with _start_slots:
             return await _start_incubation_for_submit(session, row)
     except IncubationError as exc:
-        await remember_incubation_error(session, row, str(exc))
+        from app.services.join_enrollee_service import owner_banned
+
+        if not await owner_banned(session, row.person_associated, row.group_tag):
+            await remember_incubation_error(session, row, str(exc))
         raise
     finally:
         _starting_submits.discard(row.id)
@@ -809,6 +812,8 @@ async def _start_incubation_for_submit(session: AsyncSession, row) -> dict[str, 
     current = live.get(model_name)
     deployed_ok = bool(current) and str(current.get("state") or "").lower() == "succeeded"
     if not deployed_ok:
+        if await owner_banned(session, row.person_associated, row.group_tag):
+            raise IncubationError(banned_detail(row.person_associated, row.group_tag))
         fresh = plan_named(catalog, usages, model_name, current)
         if not fresh.get("available"):
             raise IncubationError(fresh.get("reason") or f"No quota left for {model_name}.")
@@ -850,6 +855,10 @@ async def _complete_incubation(session, row, account, model_name: str, arm, cred
     await session.refresh(row)
     if row.status != "pending_approval":
         raise IncubationError("This submit is no longer pending.")
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(session, row.person_associated, row.group_tag):
+        raise IncubationError(banned_detail(row.person_associated, row.group_tag))
     summary = await summarize_account(account, ping=True, api_key=key)
     await save_summary(session, account.id, summary)
     try:
@@ -868,7 +877,8 @@ async def _complete_incubation(session, row, account, model_name: str, arm, cred
     if talked.get("ok"):
         detail = f"{detail} {talked.get('detail')}"
     else:
-        await remember_incubation_error(session, row, str(talked.get("detail") or "Incubation chat failed."))
+        if not await owner_banned(session, row.person_associated, row.group_tag):
+            await remember_incubation_error(session, row, str(talked.get("detail") or "Incubation chat failed."))
         detail = f"{detail} {talked.get('detail') or 'The first incubation chat failed.'}"
     return {
         "ok": True,

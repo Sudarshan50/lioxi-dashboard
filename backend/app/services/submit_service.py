@@ -1855,7 +1855,8 @@ async def execute_approve(
 
     if await owner_banned(db, row.person_associated, row.group_tag):
         row.status = STATUS_PENDING
-        row.error_message = banned_detail(row.person_associated, row.group_tag)
+        if not row.error_message:
+            row.error_message = banned_detail(row.person_associated, row.group_tag)
         await db.commit()
         return []
 
@@ -1878,6 +1879,12 @@ async def execute_approve(
 
     await db.refresh(row)
     if approve_aborted(request_id) or row.status != STATUS_APPROVING:
+        return results
+    if await owner_banned(db, row.person_associated, row.group_tag):
+        row.status = STATUS_PENDING
+        if not row.error_message:
+            row.error_message = banned_detail(row.person_associated, row.group_tag)
+        await db.commit()
         return results
     results = await _ensure_approve_newapi(db, payload, results, new_api_priority, new_api_weight)
     await persist_service_principals(db, [payload], elevated_access=True)

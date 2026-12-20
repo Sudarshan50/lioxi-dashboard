@@ -618,6 +618,11 @@ async def ensure_kimi_newapi_channels(
             if not resource_name:
                 resource_name = next(iter(hosts), "")
             row_group = await _group_for_account(session, account, subscription_id, resource_name)
+            from app.services.join_enrollee_service import banned_detail, owner_banned
+
+            if await owner_banned(session, account.get("person_associated") or result.owner_tag, row_group):
+                result.new_api_error = banned_detail(account.get("person_associated") or result.owner_tag, row_group)
+                continue
             existing = existing_pool_channel(channels, hosts, account)
             if existing is not None:
                 current_pri = _as_int(existing.get("priority"))

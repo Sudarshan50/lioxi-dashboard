@@ -791,7 +791,11 @@ def _cmd_test() -> str:
 
 def _toggle_candidates(accounts, enable: bool):
     if enable:
-        return [a for a in accounts if a.new_api_status not in (None, 1) and a.new_api_gateway]
+        return [
+            a
+            for a in accounts
+            if a.new_api_status not in (None, 1) and a.new_api_gateway and not getattr(a, "banned", False)
+        ]
     return [a for a in accounts if a.new_api_status == 1 and a.new_api_gateway]
 
 
