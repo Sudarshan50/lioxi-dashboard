@@ -489,6 +489,50 @@ async def prepare_accounts(
     return accounts
 
 
+async def _payload_owner(session: AsyncSession, account: dict[str, str]) -> tuple[str | None, str | None]:
+    person = (account.get("person_associated") or "").strip() or None
+    group = account.get("group_tag")
+    if person:
+        return person, group
+    from app.repositories.account_repository import AccountRepository
+
+    subscription_id = (account.get("AZURE_SUBSCRIPTION_ID") or "").strip()
+    if not subscription_id:
+        return None, group
+    rows = await AccountRepository(session).list_by_subscription(subscription_id)
+    wanted = {
+        key
+        for value in (
+            account.get("account_name"),
+            account.get("azure_openai_endpoint"),
+            account.get("resource_name"),
+        )
+        if (key := resource_key(str(value) if value else None))
+    }
+    client_id = (account.get("AZURE_CLIENT_ID") or "").strip()
+    matches = []
+    for row in rows:
+        key = resource_key(row.resource_name) or resource_key(row.endpoint)
+        if wanted:
+            if key and key in wanted:
+                matches.append(row)
+        elif client_id and row.client_id == client_id:
+            matches.append(row)
+    if client_id:
+        scoped = [row for row in matches if row.client_id == client_id]
+        if scoped:
+            matches = scoped
+    owners = {
+        ((row.owner_tag or "").strip().lower(), normalize_group(row.group_tag))
+        for row in matches
+        if (row.owner_tag or "").strip()
+    }
+    if len(owners) != 1:
+        return None, group
+    match = next(row for row in matches if (row.owner_tag or "").strip())
+    return match.owner_tag, match.group_tag or group
+
+
 async def _refuse_banned_payloads(session: AsyncSession | None, accounts: list[dict[str, str]]) -> None:
     if session is None:
         return
@@ -496,8 +540,7 @@ async def _refuse_banned_payloads(session: AsyncSession | None, accounts: list[d
 
     await hydrate_group_tags(accounts, session)
     for account in accounts:
-        person = account.get("person_associated")
-        group = account.get("group_tag")
+        person, group = await _payload_owner(session, account)
         if await owner_banned(session, person, group):
             raise KimiDeployError(banned_detail(person, group))
 

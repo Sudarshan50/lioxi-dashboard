@@ -98,8 +98,12 @@ export function useDeleteAccount() {
 }
 
 export function useTestAccount() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (accountId: number) => (await apiClient.post(`/api/accounts/${accountId}/test`)).data,
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
+    },
   });
 }
 

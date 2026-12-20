@@ -459,6 +459,10 @@ async def _ensure_provisioned(
     location = (account.location or "").replace(" ", "").lower()
     if not group or not location:
         raise FoundryOnboardError("The Foundry resource failed and this account has no region to replace it.")
+    from app.services.join_enrollee_service import account_banned, banned_detail
+
+    if await account_banned(session, account):
+        raise FoundryOnboardError(banned_detail(account.owner_tag, account.group_tag))
     new_name, new_path = await _create_resource(arm, creds, account.subscription_id or "", group, location)
     account.resource_name = new_name
     account.resource_id = new_path
@@ -477,6 +481,10 @@ async def _account_for_choice(
     choice: StackChoice,
 ) -> ProviderAccount:
     """Reuse the submit's Foundry resource when it is already in this region. Otherwise open one there."""
+    from app.services.join_enrollee_service import banned_detail, owner_banned
+
+    if await owner_banned(session, row.person_associated, row.group_tag):
+        raise FoundryOnboardError(banned_detail(row.person_associated, row.group_tag))
     account = await _matching_account(session, row)
     location = ((account.location if account else "") or "").replace(" ", "").lower()
     if account is not None and location == choice.region:
@@ -558,6 +566,8 @@ async def onboard_submission(session: AsyncSession, row: SpSubmitRequest, secret
         raise FoundryOnboardError("No region has the full GPT stack, FW-Kimi-K3, or Kimi-K3.1-Pro quota.")
     reasons: list[str] = []
     for choice in attempts:
+        if await owner_banned(session, row.person_associated, row.group_tag):
+            raise FoundryOnboardError(banned_detail(row.person_associated, row.group_tag))
         account = None
         previous = None
         held = await _matching_account(session, row)
@@ -595,6 +605,8 @@ async def onboard_submission(session: AsyncSession, row: SpSubmitRequest, secret
                     await save_summary(session, held.id, restored)
                 except Exception:
                     logger.exception("Could not restore the incubation summary for %s", held.name)
+            if await owner_banned(session, row.person_associated, row.group_tag):
+                raise FoundryOnboardError(banned_detail(row.person_associated, row.group_tag)) from exc
             if not isinstance(exc, FoundryOnboardError):
                 raise
             reason = str(exc)
